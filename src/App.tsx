@@ -136,7 +136,7 @@ function MscplayApp() {
       } else if (!profile) {
         setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
       }
-    });
+    }, (message) => setAuthError(message));
     return unsubscribe;
   }, []);
 
