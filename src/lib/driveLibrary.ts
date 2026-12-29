@@ -92,15 +92,23 @@ async function driveJson<T>(
 }
 
 /**
- * Finds the "atualizacao0101" folder inside the signed-in user's Google Drive
+ * Finds the configured music folder inside the signed-in user's Google Drive
  * (checks My Drive, Shared with Me, and Shared Drives).
  */
 export async function findAtualizacaoFolder(
   accessToken: string,
-  signal?: AbortSignal
+  folderNameOrSignal?: string | AbortSignal,
+  maybeSignal?: AbortSignal
 ): Promise<DriveNode | null> {
+  const folderName =
+    typeof folderNameOrSignal === 'string' && folderNameOrSignal.trim()
+      ? folderNameOrSignal.trim()
+      : TARGET_DRIVE_FOLDER_NAME;
+  const signal =
+    typeof folderNameOrSignal === 'string' ? maybeSignal : folderNameOrSignal;
+
   const params = new URLSearchParams({
-    q: `mimeType = '${FOLDER_MIME}' and trashed = false and name = '${escapeQuery(TARGET_DRIVE_FOLDER_NAME)}'`,
+    q: `mimeType = '${FOLDER_MIME}' and trashed = false and name = '${escapeQuery(folderName)}'`,
     fields: 'files(id,name,mimeType,size,modifiedTime)',
     pageSize: '20',
     includeItemsFromAllDrives: 'true',
@@ -114,13 +122,13 @@ export async function findAtualizacaoFolder(
   );
 
   const exact = (data.files || []).find(
-    (f) => String(f.name || '').trim().toLowerCase() === TARGET_DRIVE_FOLDER_NAME.toLowerCase()
+    (f) => String(f.name || '').trim().toLowerCase() === folderName.toLowerCase()
   );
 
   if (exact && exact.id) {
     return {
       id: String(exact.id),
-      name: String(exact.name || TARGET_DRIVE_FOLDER_NAME),
+      name: String(exact.name || folderName),
       mimeType: FOLDER_MIME,
       size: 0,
       modifiedTime: exact.modifiedTime ? String(exact.modifiedTime) : undefined,
@@ -129,7 +137,7 @@ export async function findAtualizacaoFolder(
 
   // Secondary check with contains in case of accent/spacing variance
   const fuzzyParams = new URLSearchParams({
-    q: `mimeType = '${FOLDER_MIME}' and trashed = false and name contains 'atualizacao0101'`,
+    q: `mimeType = '${FOLDER_MIME}' and trashed = false and name contains '${escapeQuery(folderName)}'`,
     fields: 'files(id,name,mimeType,size,modifiedTime)',
     pageSize: '20',
     includeItemsFromAllDrives: 'true',
@@ -145,7 +153,7 @@ export async function findAtualizacaoFolder(
   if (!first || !first.id) return null;
   return {
     id: String(first.id),
-    name: String(first.name || TARGET_DRIVE_FOLDER_NAME),
+    name: String(first.name || folderName),
     mimeType: FOLDER_MIME,
     size: 0,
     modifiedTime: first.modifiedTime ? String(first.modifiedTime) : undefined,
@@ -245,7 +253,7 @@ export async function scanAtualizacaoLibrary(
       folders.push({
         id: folderId,
         name: folderName,
-        description: current.parentPath || TARGET_DRIVE_FOLDER_NAME,
+        description: current.parentPath || root.name || TARGET_DRIVE_FOLDER_NAME,
         coverKey: pickCoverKey(folders.length),
         driveFolderId: current.id,
         trackCount: audioFiles.length,
@@ -329,7 +337,7 @@ export async function loadDriveAudioObjectUrl(
     throw new Error('Sem permissão para reproduzir este arquivo do Google Drive.');
   }
   if (res.status === 404) {
-    throw new Error('Arquivo não encontrado na pasta atualizacao0101.');
+    throw new Error('Arquivo não encontrado na pasta de músicas do Google Drive.');
   }
   if (!res.ok) {
     throw new Error(`Falha ao reproduzir áudio (${res.status}).`);

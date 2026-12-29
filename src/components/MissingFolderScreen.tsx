@@ -14,12 +14,12 @@ interface MissingFolderScreenProps {
   onSignOut: () => Promise<void>;
 }
 
-function buildWhatsappUrl(raw: string): string | null {
+function buildWhatsappUrl(raw: string, folderName: string): string | null {
   const digits = raw.replace(/\D/g, '');
   if (digits.length < 10) return null;
   const full = digits.length <= 11 ? `55${digits}` : digits;
   const msg = encodeURIComponent(
-    `Olá! Gostaria de adquirir a pasta "${TARGET_DRIVE_FOLDER_NAME}" para ouvir no Mscplay.`
+    `Olá! Gostaria de adquirir a pasta "${folderName}" para ouvir no Mscplay.`
   );
   return `https://wa.me/${full}?text=${msg}`;
 }
@@ -53,13 +53,14 @@ export function MissingFolderScreen({
   onOpenAdminSettings,
   onSignOut,
 }: MissingFolderScreenProps) {
-  const whatsappUrl = buildWhatsappUrl(settings.contactWhatsapp);
+  const folderName = (settings.driveFolderName || '').trim() || TARGET_DRIVE_FOLDER_NAME;
+  const whatsappUrl = buildWhatsappUrl(settings.contactWhatsapp, folderName);
   const instagramUrl = buildInstagramUrl(settings.contactInstagram);
   const customLink = safeHttps(settings.contactLink);
   const hasAnyContact = Boolean(whatsappUrl || instagramUrl || customLink || settings.contactWhatsapp);
 
   const defaultMessage =
-    `Não encontramos a pasta "${TARGET_DRIVE_FOLDER_NAME}" no Google Drive desta conta. Entre em contato para adquirir a pasta e liberar todas as músicas no Mscplay.`;
+    `Não encontramos a pasta "${folderName}" no Google Drive desta conta. Entre em contato para adquirir a pasta e liberar todas as músicas no Mscplay.`;
 
   return (
     <div className="min-h-screen w-full bg-[#0A0A0C] flex items-center justify-center p-5 relative overflow-hidden">
@@ -85,7 +86,7 @@ export function MissingFolderScreen({
           </div>
 
           <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-            Pasta “{TARGET_DRIVE_FOLDER_NAME}” não encontrada
+            Pasta “{folderName}” não encontrada
           </h1>
 
           <p className="text-sm text-[#A1A1AA] leading-relaxed max-w-md">
@@ -154,7 +155,7 @@ export function MissingFolderScreen({
           <div className="rounded-xl border border-dashed border-white/12 bg-[#0B0B0F] p-4 text-center text-xs text-[#A1A1AA] leading-relaxed">
             {isAdmin
               ? 'Configure seu WhatsApp, Instagram ou link abaixo para exibir seu contato a quem ainda não tem a pasta.'
-              : 'Peça ao responsável pelo Mscplay para compartilhar a pasta "atualizacao0101" com o seu Google Drive.'}
+              : `Peça ao responsável pelo Mscplay para compartilhar a pasta "${folderName}" com o seu Google Drive.`}
           </div>
         )}
 

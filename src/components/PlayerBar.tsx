@@ -19,12 +19,14 @@ import { formatDuration } from '../lib/covers';
 import { CoverArt } from './CoverArt';
 import {
   DEFAULT_EQ,
+  EQ_BANDS,
   EQ_PRESETS,
   SoundMixerModal,
+  type EqBands,
   type EqSettings,
 } from './SoundMixerModal';
 
-const EQ_STORAGE_KEY = 'mscplay_eq_v1';
+const EQ_STORAGE_KEY = 'mscplay_eq_v2';
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
@@ -35,11 +37,17 @@ function loadEqSettings(): EqSettings {
     const raw = localStorage.getItem(EQ_STORAGE_KEY);
     if (!raw) return DEFAULT_EQ;
     const parsed = JSON.parse(raw) as Partial<EqSettings>;
+    const rawBands = Array.isArray(parsed.bands) ? parsed.bands : [];
+    const bands = Array.from({ length: EQ_BANDS.length }, (_, i) => {
+      const v = rawBands[i];
+      return typeof v === 'number' && Number.isFinite(v) ? clamp(v, -12, 12) : 0;
+    }) as EqBands;
     return {
-      bass: typeof parsed.bass === 'number' && Number.isFinite(parsed.bass) ? clamp(parsed.bass, -12, 12) : 0,
-      mid: typeof parsed.mid === 'number' && Number.isFinite(parsed.mid) ? clamp(parsed.mid, -12, 12) : 0,
-      treble: typeof parsed.treble === 'number' && Number.isFinite(parsed.treble) ? clamp(parsed.treble, -12, 12) : 0,
+      bands,
       preamp: typeof parsed.preamp === 'number' && Number.isFinite(parsed.preamp) ? clamp(parsed.preamp, -6, 6) : 0,
+      bassBoost: typeof parsed.bassBoost === 'number' && Number.isFinite(parsed.bassBoost) ? clamp(parsed.bassBoost, 0, 9) : 0,
+      balance: typeof parsed.balance === 'number' && Number.isFinite(parsed.balance) ? clamp(parsed.balance, -1, 1) : 0,
+      compressor: typeof parsed.compressor === 'boolean' ? parsed.compressor : false,
       enabled: typeof parsed.enabled === 'boolean' ? parsed.enabled : true,
       preset: typeof parsed.preset === 'string' ? parsed.preset : 'custom',
     };
@@ -104,30 +112,54 @@ export function PlayerBar({
   // Web Audio API graph refs
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
-  const bassFilterRef = useRef<BiquadFilterNode | null>(null);
-  const midFilterRef = useRef<BiquadFilterNode | null>(null);
-  const trebleFilterRef = useRef<BiquadFilterNode | null>(null);
   const preampGainRef = useRef<GainNode | null>(null);
+  const bassBoostFilterRef = useRef<BiquadFilterNode | null>(null);
+  const bandFiltersRef = useRef<BiquadFilterNode[]>([]);
+  const compressorRef = useRef<DynamicsCompressorNode | null>(null);
+  const pannerRef = useRef<StereoPannerNode | null>(null);
 
   const applyEqToGraph = useCallback((nextEq: EqSettings) => {
     const ctx = audioCtxRef.current;
-    const bass = bassFilterRef.current;
-    const mid = midFilterRef.current;
-    const treble = trebleFilterRef.current;
     const preamp = preampGainRef.current;
-    if (!ctx || !bass || !mid || !treble || !preamp) return;
+    const bassBoost = bassBoostFilterRef.current;
+    const filters = bandFiltersRef.current;
+    const comp = compressorRef.current;
+    const panner = pannerRef.current;
+    if (!ctx || !preamp || !bassBoost || filters.length === 0) return;
 
     const t = ctx.currentTime;
     if (nextEq.enabled) {
-      bass.gain.setTargetAtTime(nextEq.bass, t, 0.02);
-      mid.gain.setTargetAtTime(nextEq.mid, t, 0.02);
-      treble.gain.setTargetAtTime(nextEq.treble, t, 0.02);
       preamp.gain.setTargetAtTime(Math.pow(10, nextEq.preamp / 20), t, 0.02);
+      bassBoost.gain.setTargetAtTime(nextEq.bassBoost, t, 0.02);
+      filters.forEach((filter, idx) => {
+        filter.gain.setTargetAtTime(nextEq.bands[idx] ?? 0, t, 0.02);
+      });
+      if (comp) {
+        if (nextEq.compressor) {
+          comp.threshold.setTargetAtTime(-20, t, 0.02);
+          comp.knee.setTargetAtTime(24, t, 0.02);
+          comp.ratio.setTargetAtTime(4, t, 0.02);
+          comp.attack.setTargetAtTime(0.008, t, 0.02);
+          comp.release.setTargetAtTime(0.18, t, 0.02);
+        } else {
+          comp.threshold.setTargetAtTime(0, t, 0.02);
+          comp.ratio.setTargetAtTime(1, t, 0.02);
+        }
+      }
     } else {
-      bass.gain.setTargetAtTime(0, t, 0.02);
-      mid.gain.setTargetAtTime(0, t, 0.02);
-      treble.gain.setTargetAtTime(0, t, 0.02);
       preamp.gain.setTargetAtTime(1, t, 0.02);
+      bassBoost.gain.setTargetAtTime(0, t, 0.02);
+      filters.forEach((filter) => {
+        filter.gain.setTargetAtTime(0, t, 0.02);
+      });
+      if (comp) {
+        comp.threshold.setTargetAtTime(0, t, 0.02);
+        comp.ratio.setTargetAtTime(1, t, 0.02);
+      }
+    }
+
+    if (panner) {
+      panner.pan.setTargetAtTime(nextEq.balance, t, 0.02);
     }
   }, []);
 
@@ -143,44 +175,66 @@ export function PlayerBar({
 
     try {
       if (!audioCtxRef.current) {
-        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
         if (!AudioCtx) return;
         const ctx = new AudioCtx();
         const source = ctx.createMediaElementSource(audio);
 
-        const bass = ctx.createBiquadFilter();
-        bass.type = 'lowshelf';
-        bass.frequency.value = 120;
-
-        const mid = ctx.createBiquadFilter();
-        mid.type = 'peaking';
-        mid.frequency.value = 1000;
-        mid.Q.value = 1.0;
-
-        const treble = ctx.createBiquadFilter();
-        treble.type = 'highshelf';
-        treble.frequency.value = 8000;
-
         const preamp = ctx.createGain();
         preamp.gain.value = 1;
+
+        const bassBoost = ctx.createBiquadFilter();
+        bassBoost.type = 'lowshelf';
+        bassBoost.frequency.value = 75;
+        bassBoost.gain.value = 0;
+
+        const filters = EQ_BANDS.map((band) => {
+          const f = ctx.createBiquadFilter();
+          f.type = band.type;
+          f.frequency.value = band.freq;
+          if (band.type === 'peaking') f.Q.value = 1.4;
+          f.gain.value = 0;
+          return f;
+        });
+
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = 0;
+        comp.ratio.value = 1;
+
+        const panner =
+          typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
 
         const analyser = ctx.createAnalyser();
         analyser.fftSize = 128;
         analyser.smoothingTimeConstant = 0.78;
 
-        source.connect(bass);
-        bass.connect(mid);
-        mid.connect(treble);
-        treble.connect(preamp);
-        preamp.connect(analyser);
+        let node: AudioNode = source;
+        node.connect(preamp);
+        node = preamp;
+        node.connect(bassBoost);
+        node = bassBoost;
+        for (const f of filters) {
+          node.connect(f);
+          node = f;
+        }
+        node.connect(comp);
+        node = comp;
+        if (panner) {
+          node.connect(panner);
+          node = panner;
+        }
+        node.connect(analyser);
         analyser.connect(ctx.destination);
 
         audioCtxRef.current = ctx;
         sourceNodeRef.current = source;
-        bassFilterRef.current = bass;
-        midFilterRef.current = mid;
-        trebleFilterRef.current = treble;
         preampGainRef.current = preamp;
+        bassBoostFilterRef.current = bassBoost;
+        bandFiltersRef.current = filters;
+        compressorRef.current = comp;
+        pannerRef.current = panner;
         setAnalyserNode(analyser);
         applyEqToGraph(eq);
       }
@@ -306,7 +360,12 @@ export function PlayerBar({
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const volPct = muted ? 0 : volume * 100;
   const isEqCustomized =
-    eq.enabled && (eq.bass !== 0 || eq.mid !== 0 || eq.treble !== 0 || eq.preamp !== 0);
+    eq.enabled &&
+    (eq.bands.some((v) => v !== 0) ||
+      eq.preamp !== 0 ||
+      eq.bassBoost !== 0 ||
+      eq.compressor ||
+      eq.balance !== 0);
 
   const openMixer = () => {
     ensureAudioGraph();
@@ -334,25 +393,37 @@ export function PlayerBar({
     setEq((prev) => ({
       ...prev,
       ...partial,
-      bass: partial.bass !== undefined ? clamp(partial.bass, -12, 12) : prev.bass,
-      mid: partial.mid !== undefined ? clamp(partial.mid, -12, 12) : prev.mid,
-      treble: partial.treble !== undefined ? clamp(partial.treble, -12, 12) : prev.treble,
+      bands: partial.bands
+        ? (partial.bands.map((v) => clamp(v, -12, 12)) as EqBands)
+        : prev.bands,
       preamp: partial.preamp !== undefined ? clamp(partial.preamp, -6, 6) : prev.preamp,
+      bassBoost: partial.bassBoost !== undefined ? clamp(partial.bassBoost, 0, 9) : prev.bassBoost,
+      balance: partial.balance !== undefined ? clamp(partial.balance, -1, 1) : prev.balance,
     }));
+  };
+
+  const handleUpdateBand = (index: number, value: number) => {
+    ensureAudioGraph();
+    setEq((prev) => {
+      const nextBands = [...prev.bands] as EqBands;
+      nextBands[index] = clamp(value, -12, 12);
+      return { ...prev, bands: nextBands, preset: 'custom' };
+    });
   };
 
   const handleApplyPreset = (presetId: string) => {
     const preset = EQ_PRESETS.find((p) => p.id === presetId);
     if (!preset) return;
     ensureAudioGraph();
-    setEq({
-      bass: preset.bass,
-      mid: preset.mid,
-      treble: preset.treble,
+    setEq((prev) => ({
+      bands: [...preset.bands] as EqBands,
       preamp: preset.preamp,
+      bassBoost: preset.bassBoost ?? 0,
+      balance: prev.balance,
+      compressor: preset.compressor ?? false,
       enabled: true,
       preset: preset.id,
-    });
+    }));
   };
 
   const handleResetEq = () => {
@@ -365,7 +436,7 @@ export function PlayerBar({
     <footer
       onClick={handleFooterClick}
       title="Clique para abrir a mesa de som e equalizador"
-      className="shrink-0 h-[84px] sm:h-[88px] bg-[#060608] hover:bg-[#0B0B0F] border-t border-white/8 px-3 sm:px-5 flex items-center justify-between gap-4 z-30 transition-colors cursor-pointer"
+      className="shrink-0 h-[80px] sm:h-[88px] bg-[#060608] hover:bg-[#0B0B0F] border-t border-white/8 px-2.5 sm:px-5 flex items-center justify-between gap-2 sm:gap-4 z-30 transition-colors cursor-pointer"
     >
       <audio
         ref={audioRef}
@@ -394,7 +465,7 @@ export function PlayerBar({
       />
 
       {/* Left: Active track */}
-      <div className="flex items-center gap-3 min-w-0 w-[40%] sm:w-[30%] max-w-[340px]">
+      <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 sm:flex-none sm:w-[30%] sm:max-w-[340px]">
         {currentTrack ? (
           <>
             <CoverArt
@@ -408,7 +479,7 @@ export function PlayerBar({
               }
               coverKey={currentFolder?.coverKey}
               alt={currentTrack.title}
-              className="w-12 h-12 sm:w-14 sm:h-14 rounded-md"
+              className="w-11 h-11 sm:w-14 sm:h-14 rounded-md shrink-0"
             />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-medium text-white truncate">{currentTrack.title}</div>
@@ -432,13 +503,13 @@ export function PlayerBar({
             </button>
           </>
         ) : (
-          <div className="text-xs text-[#71717A]">Escolha uma música para começar</div>
+          <div className="text-xs text-[#71717A] truncate">Escolha uma música</div>
         )}
       </div>
 
       {/* Center: Playback controls + Seek */}
-      <div className="flex flex-col items-center justify-center flex-1 max-w-[600px] min-w-0">
-        <div className="flex items-center gap-3 sm:gap-5">
+      <div className="flex flex-col items-center justify-center shrink-0 sm:flex-1 sm:max-w-[600px] min-w-0">
+        <div className="flex items-center gap-1.5 sm:gap-5">
           <button
             type="button"
             onClick={onToggleShuffle}
@@ -540,7 +611,7 @@ export function PlayerBar({
       </div>
 
       {/* Right: Mixer EQ, Queue & Volume */}
-      <div className="flex items-center justify-end gap-1.5 sm:gap-2.5 w-[22%] sm:w-[30%] max-w-[280px]">
+      <div className="flex items-center justify-end gap-0.5 sm:gap-2.5 shrink-0 sm:w-[30%] sm:max-w-[280px]">
         <button
           type="button"
           onClick={openMixer}
@@ -557,7 +628,7 @@ export function PlayerBar({
           type="button"
           onClick={onToggleQueue}
           aria-label="Abrir fila de reprodução"
-          className={`p-2 rounded-full transition-colors cursor-pointer ${
+          className={`hidden sm:inline-flex p-2 rounded-full transition-colors cursor-pointer ${
             queueOpen ? 'text-[#E50914]' : 'text-[#A1A1AA] hover:text-white'
           }`}
         >
@@ -625,6 +696,7 @@ export function PlayerBar({
       onVolumeChange={handleVolumeChange}
       onToggleMute={() => setMuted((m) => !m)}
       onUpdateEq={handleUpdateEq}
+      onUpdateBand={handleUpdateBand}
       onApplyPreset={handleApplyPreset}
       onResetEq={handleResetEq}
     />

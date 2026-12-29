@@ -269,9 +269,10 @@ service cloud.firestore {
         'contactLink', 'missingFolderMessage', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'contactName', 'contactWhatsapp', 'contactInstagram',
+        'driveFolderName', 'contactName', 'contactWhatsapp', 'contactInstagram',
         'contactLink', 'missingFolderMessage', 'updatedAt'
       ])
+      && isValidOptionalString(data, 'driveFolderName', 120)
       && data.contactName is string && data.contactName.size() <= 120
       && data.contactWhatsapp is string && data.contactWhatsapp.size() <= 40
       && data.contactInstagram is string && data.contactInstagram.size() <= 80
@@ -280,7 +281,7 @@ service cloud.firestore {
       && data.updatedAt is number && data.updatedAt >= 0;
     }
 
-    // Contact details for acquiring the atualizacao0101 folder
+    // Contact details and configured Drive folder name
     match /settings/app {
       allow get: if isSignedIn();
       allow list: if false;

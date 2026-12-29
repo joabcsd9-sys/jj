@@ -69,6 +69,7 @@ export interface Playlist {
 }
 
 export interface AppSettings {
+  driveFolderName?: string;
   contactName: string;
   contactWhatsapp: string;
   contactInstagram: string;

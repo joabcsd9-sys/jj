@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import {
+  AudioLines,
   Heart,
   Loader2,
   Pause,
@@ -20,37 +21,68 @@ import type { MusicFolder, MusicTrack, RepeatMode } from '../lib/types';
 import { formatDuration } from '../lib/covers';
 import { CoverArt } from './CoverArt';
 
+export const EQ_BANDS: ReadonlyArray<{
+  key: string;
+  freq: number;
+  label: string;
+  type: BiquadFilterType;
+}> = [
+  { key: '32', freq: 32, label: '32', type: 'lowshelf' },
+  { key: '64', freq: 64, label: '64', type: 'peaking' },
+  { key: '125', freq: 125, label: '125', type: 'peaking' },
+  { key: '250', freq: 250, label: '250', type: 'peaking' },
+  { key: '500', freq: 500, label: '500', type: 'peaking' },
+  { key: '1k', freq: 1000, label: '1k', type: 'peaking' },
+  { key: '2k', freq: 2000, label: '2k', type: 'peaking' },
+  { key: '4k', freq: 4000, label: '4k', type: 'peaking' },
+  { key: '8k', freq: 8000, label: '8k', type: 'peaking' },
+  { key: '16k', freq: 16000, label: '16k', type: 'highshelf' },
+];
+
+export type EqBands = [number, number, number, number, number, number, number, number, number, number];
+
 export interface EqSettings {
-  bass: number;   // -12 to +12 dB (120 Hz lowshelf)
-  mid: number;    // -12 to +12 dB (1 kHz peaking)
-  treble: number; // -12 to +12 dB (8 kHz highshelf)
-  preamp: number; // -6 to +6 dB
+  bands: EqBands;   // 10 bands, -12 to +12 dB
+  preamp: number;   // -6 to +6 dB
+  bassBoost: number; // 0 to +9 dB sub-bass shelf (75 Hz)
+  balance: number;  // -1 (L) to +1 (R)
+  compressor: boolean;
   enabled: boolean;
   preset: string;
 }
 
-export const EQ_PRESETS: Array<{
+export interface EqPreset {
   id: string;
   label: string;
-  bass: number;
-  mid: number;
-  treble: number;
+  bands: EqBands;
   preamp: number;
-}> = [
-  { id: 'flat', label: 'Plano', bass: 0, mid: 0, treble: 0, preamp: 0 },
-  { id: 'bass', label: 'Graves+', bass: 6, mid: 0.5, treble: 1, preamp: -1.5 },
-  { id: 'vocal', label: 'Vocal', bass: -1.5, mid: 4.5, treble: 2, preamp: -0.5 },
-  { id: 'rock', label: 'Rock', bass: 4, mid: -1, treble: 4.5, preamp: -1 },
-  { id: 'electronic', label: 'Eletrônica', bass: 6.5, mid: 0, treble: 5, preamp: -2 },
-  { id: 'acoustic', label: 'Acústico', bass: 2.5, mid: 2, treble: 3, preamp: -0.5 },
-  { id: 'soft', label: 'Suave', bass: -2, mid: 1, treble: -2.5, preamp: 0 },
+  bassBoost?: number;
+  compressor?: boolean;
+}
+
+export const EQ_PRESETS: EqPreset[] = [
+  { id: 'flat', label: 'Plano', bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], preamp: 0, bassBoost: 0, compressor: false },
+  { id: 'paredao', label: 'Paredão', bands: [7.5, 8.5, 6, 2, -1, 0, 2.5, 4.5, 5.5, 4], preamp: -2.5, bassBoost: 5.5, compressor: true },
+  { id: 'bass', label: 'Graves+', bands: [6.5, 6, 4.5, 2, 0.5, 0, 0, 0.5, 1, 1], preamp: -2, bassBoost: 4 },
+  { id: 'sertanejo', label: 'Sertanejo', bands: [3, 3.5, 2.5, 0.5, 1, 2.5, 3.5, 3, 2.5, 1.5], preamp: -1, bassBoost: 1.5 },
+  { id: 'forro', label: 'Forró', bands: [4.5, 5, 3.5, 1, 0, 1.5, 3, 4, 4.5, 3.5], preamp: -1.5, bassBoost: 2.5 },
+  { id: 'funk', label: 'Funk', bands: [8, 7, 4, 0, -1.5, -0.5, 1.5, 3.5, 4.5, 3], preamp: -2.5, bassBoost: 5, compressor: true },
+  { id: 'pop', label: 'Pop', bands: [-1, 1.5, 3.5, 4, 2, -0.5, -1, 1.5, 3, 3], preamp: -1 },
+  { id: 'rock', label: 'Rock', bands: [4.5, 3.5, 2, -1, -2, -0.5, 2.5, 4, 5, 4.5], preamp: -1.5 },
+  { id: 'electronic', label: 'Eletrônica', bands: [6.5, 6, 3.5, 0, -2, 1, 2.5, 4.5, 6, 5.5], preamp: -2, bassBoost: 3 },
+  { id: 'hiphop', label: 'Hip-Hop', bands: [6, 5.5, 3.5, 1.5, -1, -1, 1.5, 2.5, 3.5, 3], preamp: -2, bassBoost: 3.5 },
+  { id: 'vocal', label: 'Vocal', bands: [-2, -2, -1, 1.5, 4, 5, 4, 2.5, 0.5, -1], preamp: -0.5 },
+  { id: 'acoustic', label: 'Acústico', bands: [3, 2.5, 1.5, 0.5, 1.5, 2, 2.5, 3, 3.5, 2], preamp: -0.5 },
+  { id: 'stage', label: 'Palco', bands: [4, 3, 1.5, 0, 1, 2, 3, 4.5, 5, 4.5], preamp: -1.5, compressor: true },
+  { id: 'soft', label: 'Suave', bands: [-2, -1.5, -0.5, 0.5, 1, 1, 0, -1, -2, -3], preamp: 0 },
 ];
 
 export const DEFAULT_EQ: EqSettings = {
-  bass: 0,
-  mid: 0,
-  treble: 0,
+  bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
   preamp: 0,
+  bassBoost: 0,
+  balance: 0,
+  compressor: false,
   enabled: true,
   preset: 'flat',
 };
@@ -81,141 +113,95 @@ interface SoundMixerModalProps {
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
   onUpdateEq: (partial: Partial<EqSettings>) => void;
+  onUpdateBand: (index: number, value: number) => void;
   onApplyPreset: (presetId: string) => void;
   onResetEq: () => void;
 }
 
-function formatDb(value: number): string {
+function formatDb(value: number, showUnit = true): string {
   const rounded = Math.round(value * 10) / 10;
-  if (Object.is(rounded, -0) || rounded === 0) return '0.0 dB';
-  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)} dB`;
+  if (Object.is(rounded, -0) || rounded === 0) return showUnit ? '0.0 dB' : '0';
+  const sign = rounded > 0 ? '+' : '';
+  const text = Number.isInteger(rounded) ? `${rounded}` : rounded.toFixed(1);
+  return showUnit ? `${sign}${text} dB` : `${sign}${text}`;
 }
 
-interface ChannelFaderProps {
+interface BandFaderProps {
   id: string;
   label: string;
-  freqLabel: string;
   value: number;
-  min: number;
-  max: number;
-  step?: number;
   disabled?: boolean;
   onChange: (value: number) => void;
   onReset: () => void;
 }
 
-function ChannelFader({
-  id,
-  label,
-  freqLabel,
-  value,
-  min,
-  max,
-  step = 0.5,
-  disabled = false,
-  onChange,
-  onReset,
-}: ChannelFaderProps) {
+function BandFader({ id, label, value, disabled = false, onChange, onReset }: BandFaderProps) {
+  const min = -12;
+  const max = 12;
   const range = max - min;
-  const zeroPct = ((0 - min) / range) * 100;
+  const zeroPct = 50;
   const valPct = ((value - min) / range) * 100;
   const fillBottom = Math.min(zeroPct, valPct);
   const fillHeight = Math.abs(valPct - zeroPct);
-  const ticks = max === 12 ? ['+12', '+6', '0', '-6', '-12'] : ['+6', '+3', '0', '-3', '-6'];
 
   return (
-    <div className={`flex flex-col items-center select-none ${disabled ? 'opacity-45' : ''}`}>
-      {/* Numeric dB readout */}
+    <div className={`flex flex-col items-center select-none shrink-0 w-10 sm:w-auto sm:flex-1 ${disabled ? 'opacity-45' : ''}`}>
       <button
         type="button"
         onDoubleClick={onReset}
         title="Duplo clique para zerar"
-        className={`font-mono text-xs tabular-nums font-semibold px-2.5 py-1 rounded bg-[#070709] border border-white/8 min-w-[72px] text-center cursor-pointer transition-colors ${
-          value !== 0 && !disabled ? 'text-[#FF4D58] border-[#E50914]/35' : 'text-[#D4D4D8]'
+        className={`font-mono text-[10px] tabular-nums font-semibold px-1 py-0.5 rounded bg-[#070709] border min-w-[34px] text-center cursor-pointer transition-colors ${
+          value !== 0 && !disabled
+            ? 'text-[#FF4D58] border-[#E50914]/35'
+            : 'text-[#A1A1AA] border-white/8'
         }`}
       >
-        {formatDb(value)}
+        {formatDb(value, false)}
       </button>
 
-      {/* Track + scale */}
-      <div className="mt-4 mb-3 flex items-center justify-center gap-2.5 h-[196px]">
-        <div className="h-[172px] flex flex-col justify-between items-end text-[9px] font-mono tabular-nums text-[#71717A] leading-none">
-          {ticks.map((t) => (
-            <span key={t} className={t === '0' ? 'text-[#E4E4E7] font-semibold' : ''}>
-              {t}
-            </span>
-          ))}
-        </div>
-
-        <div className="relative w-12 h-[196px] flex items-center justify-center">
-          {/* Recessed slot */}
-          <div className="absolute top-3 bottom-3 w-2 rounded-full bg-[#050507] border border-white/10 shadow-inner overflow-hidden">
-            {/* Active bipolar bar extending from 0 dB */}
-            <div
-              className="absolute left-0 right-0 transition-[bottom,height] duration-75"
-              style={{
-                bottom: `${fillBottom}%`,
-                height: `${fillHeight}%`,
-                background: disabled
-                  ? '#52525B'
-                  : value >= 0
-                    ? 'linear-gradient(180deg, #FF4D58 0%, #E50914 100%)'
-                    : '#A1A1AA',
-              }}
-            />
-          </div>
-
-          {/* Center 0 dB detent mark */}
+      <div className="my-2.5 relative w-8 h-[164px] flex items-center justify-center">
+        <div className="absolute top-2.5 bottom-2.5 w-1.5 rounded-full bg-[#050507] border border-white/10 shadow-inner overflow-hidden">
           <div
-            aria-hidden="true"
-            className="absolute left-1 right-1 h-px bg-white/30 pointer-events-none"
-            style={{ bottom: `calc(12px + ${(172 * zeroPct) / 100}px)` }}
-          />
-
-          {/* Side tick marks */}
-          <div
-            aria-hidden="true"
-            className="absolute top-3 bottom-3 left-1.5 w-1.5 flex flex-col justify-between pointer-events-none"
-          >
-            {ticks.map((t) => (
-              <span key={t} className="block h-px w-full bg-white/15" />
-            ))}
-          </div>
-          <div
-            aria-hidden="true"
-            className="absolute top-3 bottom-3 right-1.5 w-1.5 flex flex-col justify-between pointer-events-none"
-          >
-            {ticks.map((t) => (
-              <span key={t} className="block h-px w-full bg-white/15" />
-            ))}
-          </div>
-
-          {/* Rotated accessible range input */}
-          <input
-            id={id}
-            type="range"
-            min={min}
-            max={max}
-            step={step}
-            value={value}
-            disabled={disabled}
-            aria-label={`${label} (${freqLabel})`}
-            onChange={(e) => onChange(Number(e.target.value))}
-            onDoubleClick={onReset}
-            className="msc-fader w-[196px] h-12 -rotate-90 origin-center m-0 relative z-10"
+            className="absolute left-0 right-0 transition-[bottom,height] duration-75"
+            style={{
+              bottom: `${fillBottom}%`,
+              height: `${fillHeight}%`,
+              background: disabled
+                ? '#52525B'
+                : value >= 0
+                  ? 'linear-gradient(180deg, #FF4D58 0%, #E50914 100%)'
+                  : '#A1A1AA',
+            }}
           />
         </div>
+
+        <div
+          aria-hidden="true"
+          className="absolute left-0.5 right-0.5 h-px bg-white/25 pointer-events-none top-1/2 -translate-y-1/2"
+        />
+
+        <input
+          id={id}
+          type="range"
+          min={min}
+          max={max}
+          step={0.5}
+          value={value}
+          disabled={disabled}
+          aria-label={`Banda ${label} Hz`}
+          onChange={(e) => onChange(Number(e.target.value))}
+          onDoubleClick={onReset}
+          className="msc-fader w-[164px] h-9 -rotate-90 origin-center m-0 relative z-10"
+        />
       </div>
 
-      {/* Channel label */}
       <label
         htmlFor={id}
         onDoubleClick={onReset}
-        className="text-xs font-bold tracking-[0.12em] uppercase text-white cursor-pointer"
+        className="text-[10px] font-mono tabular-nums font-medium text-[#D4D4D8] cursor-pointer"
       >
         {label}
       </label>
-      <span className="mt-0.5 text-[10px] font-mono tabular-nums text-[#71717A]">{freqLabel}</span>
     </div>
   );
 }
@@ -246,12 +232,12 @@ export function SoundMixerModal({
   onVolumeChange,
   onToggleMute,
   onUpdateEq,
+  onUpdateBand,
   onApplyPreset,
   onResetEq,
 }: SoundMixerModalProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Close on Escape
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -261,7 +247,6 @@ export function SoundMixerModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, onClose]);
 
-  // Real-time spectrum visualizer driven by AnalyserNode
   useEffect(() => {
     if (!open) return;
     const canvas = canvasRef.current;
@@ -274,14 +259,17 @@ export function SoundMixerModal({
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     let rafId = 0;
-    const barCount = 40;
+    const barCount = 44;
     const freqData = analyser ? new Uint8Array(analyser.frequencyBinCount) : null;
     const peaks = new Float32Array(barCount);
 
     const draw = () => {
       const dpr = window.devicePixelRatio || 1;
       const rect = canvas.getBoundingClientRect();
-      if (canvas.width !== Math.round(rect.width * dpr) || canvas.height !== Math.round(rect.height * dpr)) {
+      if (
+        canvas.width !== Math.round(rect.width * dpr) ||
+        canvas.height !== Math.round(rect.height * dpr)
+      ) {
         canvas.width = Math.round(rect.width * dpr);
         canvas.height = Math.round(rect.height * dpr);
       }
@@ -291,7 +279,7 @@ export function SoundMixerModal({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      // Subtle reference grid lines
+      // Subtle reference grid
       ctx.strokeStyle = 'rgba(255,255,255,0.06)';
       ctx.lineWidth = 1;
       for (let i = 1; i <= 3; i += 1) {
@@ -312,7 +300,6 @@ export function SoundMixerModal({
       for (let i = 0; i < barCount; i += 1) {
         let level = 0.04;
         if (analyser && freqData && isPlaying && !prefersReducedMotion) {
-          // Logarithmic-ish mapping so bass/mid/treble all look balanced
           const idx = Math.min(
             freqData.length - 1,
             Math.floor(Math.pow(i / barCount, 1.35) * (freqData.length * 0.72))
@@ -322,11 +309,7 @@ export function SoundMixerModal({
           level = 0.08 + Math.abs(Math.sin(performance.now() * 0.004 + i * 0.4)) * 0.14;
         }
 
-        if (level > peaks[i]) {
-          peaks[i] = level;
-        } else {
-          peaks[i] = Math.max(level, peaks[i] - 0.015);
-        }
+        peaks[i] = level > peaks[i] ? level : Math.max(level, peaks[i] - 0.015);
 
         const x = i * (barW + gap);
         const barH = Math.max(3, level * (h - 6));
@@ -334,22 +317,45 @@ export function SoundMixerModal({
 
         const grad = ctx.createLinearGradient(0, h, 0, 0);
         if (eq.enabled) {
-          grad.addColorStop(0, 'rgba(229, 9, 20, 0.55)');
-          grad.addColorStop(0.65, '#E50914');
+          grad.addColorStop(0, 'rgba(229, 9, 20, 0.45)');
+          grad.addColorStop(0.65, 'rgba(229, 9, 20, 0.9)');
           grad.addColorStop(1, '#FF8A90');
         } else {
-          grad.addColorStop(0, 'rgba(113, 113, 122, 0.35)');
+          grad.addColorStop(0, 'rgba(113, 113, 122, 0.3)');
           grad.addColorStop(1, '#A1A1AA');
         }
 
         ctx.fillStyle = grad;
         ctx.fillRect(x, y, barW, barH);
 
-        // Peak hold cap
         const peakY = Math.max(1, h - peaks[i] * (h - 6) - 2);
-        ctx.fillStyle = eq.enabled ? 'rgba(255, 255, 255, 0.8)' : 'rgba(212, 212, 216, 0.5)';
+        ctx.fillStyle = eq.enabled ? 'rgba(255, 255, 255, 0.72)' : 'rgba(212, 212, 216, 0.45)';
         ctx.fillRect(x, peakY, barW, 1.5);
       }
+
+      // Overlay smooth EQ response curve
+      ctx.save();
+      ctx.beginPath();
+      const padX = 12;
+      const usableW = Math.max(1, w - padX * 2);
+      eq.bands.forEach((gain, idx) => {
+        const effectiveGain = eq.enabled ? gain : 0;
+        const x = padX + (idx / (eq.bands.length - 1)) * usableW;
+        const y = h / 2 - (effectiveGain / 12) * (h * 0.4);
+        if (idx === 0) {
+          ctx.moveTo(x, y);
+        } else {
+          const prevGain = eq.enabled ? eq.bands[idx - 1] : 0;
+          const prevX = padX + ((idx - 1) / (eq.bands.length - 1)) * usableW;
+          const prevY = h / 2 - (prevGain / 12) * (h * 0.4);
+          const midX = (prevX + x) / 2;
+          ctx.bezierCurveTo(midX, prevY, midX, y, x, y);
+        }
+      });
+      ctx.strokeStyle = eq.enabled ? 'rgba(255, 255, 255, 0.9)' : 'rgba(161, 161, 170, 0.5)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
 
       if (!prefersReducedMotion) {
         rafId = window.requestAnimationFrame(draw);
@@ -360,28 +366,34 @@ export function SoundMixerModal({
     return () => {
       if (rafId) window.cancelAnimationFrame(rafId);
     };
-  }, [open, analyser, isPlaying, eq.enabled]);
+  }, [open, analyser, isPlaying, eq.enabled, eq.bands]);
 
   if (!open) return null;
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const volPct = muted ? 0 : volume * 100;
+  const balanceLabel =
+    eq.balance === 0
+      ? 'Centro'
+      : eq.balance < 0
+        ? `Esq ${Math.round(Math.abs(eq.balance) * 100)}%`
+        : `Dir ${Math.round(eq.balance * 100)}%`;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-md p-0 sm:p-4"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/82 backdrop-blur-md p-0 sm:p-4"
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label="Mesa de som e equalizador"
     >
       <div
-        className="w-full sm:max-w-2xl max-h-[94vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[#101014] border border-white/10 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
+        className="w-full sm:max-w-3xl max-h-[94vh] overflow-y-auto rounded-t-2xl sm:rounded-2xl bg-[#101014] border border-white/10 shadow-[0_24px_80px_rgba(0,0,0,0.85)]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Deck Header */}
-        <div className="px-5 sm:px-6 pt-5 pb-4 border-b border-white/8 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5 min-w-0">
+        <div className="px-4 sm:px-6 pt-4 sm:pt-5 pb-3.5 border-b border-white/8 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             {currentTrack ? (
               <CoverArt
                 coverUrl={currentTrack.coverDataUrl || currentTrack.coverUrl}
@@ -394,18 +406,18 @@ export function SoundMixerModal({
                 }
                 coverKey={currentFolder?.coverKey}
                 alt={currentTrack.title}
-                className="w-12 h-12 rounded-lg shrink-0 shadow-lg"
+                className="w-11 h-11 sm:w-12 sm:h-12 rounded-lg shrink-0 shadow-lg"
               />
             ) : (
-              <div className="w-12 h-12 rounded-lg bg-[#E50914]/15 text-[#FF4D58] flex items-center justify-center shrink-0">
+              <div className="w-11 h-11 rounded-lg bg-[#E50914]/15 text-[#FF4D58] flex items-center justify-center shrink-0">
                 <SlidersHorizontal className="w-5 h-5" />
               </div>
             )}
             <div className="min-w-0">
               <div className="text-[10px] font-mono uppercase tracking-[0.14em] text-[#FF4D58]">
-                Mesa de som · Equalizador 3 bandas
+                Mesa de som · Equalizador 10 bandas
               </div>
-              <h2 className="text-base sm:text-lg font-bold text-white truncate">
+              <h2 className="text-sm sm:text-lg font-bold text-white truncate">
                 {currentTrack ? currentTrack.title : 'Nenhuma faixa selecionada'}
               </h2>
               <p className="text-xs text-[#A1A1AA] truncate">
@@ -426,20 +438,20 @@ export function SoundMixerModal({
           </button>
         </div>
 
-        {/* Live Spectrum Visualizer */}
-        <div className="px-5 sm:px-6 pt-4">
-          <div className="rounded-xl bg-[#070709] border border-white/8 p-3">
+        {/* Live Spectrum Visualizer + EQ Curve */}
+        <div className="px-4 sm:px-6 pt-3.5">
+          <div className="rounded-xl bg-[#070709] border border-white/8 p-2.5 sm:p-3">
             <canvas
               ref={canvasRef}
               className="w-full h-16 sm:h-20 block"
-              aria-label="Analisador de espectro de áudio"
+              aria-label="Analisador de espectro de áudio e curva do equalizador"
             />
           </div>
         </div>
 
-        {/* EQ Status & Preset Row */}
-        <div className="px-5 sm:px-6 pt-4 flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
+        {/* Status Switches */}
+        <div className="px-4 sm:px-6 pt-3.5 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => onUpdateEq({ enabled: !eq.enabled })}
@@ -455,6 +467,19 @@ export function SoundMixerModal({
 
             <button
               type="button"
+              onClick={() => onUpdateEq({ compressor: !eq.compressor, preset: 'custom' })}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border transition-colors cursor-pointer ${
+                eq.compressor && eq.enabled
+                  ? 'bg-[#E50914]/20 border-[#E50914]/50 text-[#FF4D58]'
+                  : 'border-white/10 text-[#D4D4D8] hover:text-white hover:bg-white/8'
+              }`}
+            >
+              <AudioLines className="w-3.5 h-3.5" />
+              Potência {eq.compressor ? 'ON' : 'OFF'}
+            </button>
+
+            <button
+              type="button"
               onClick={onResetEq}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/10 text-xs text-[#D4D4D8] hover:text-white hover:bg-white/8 cursor-pointer"
             >
@@ -464,12 +489,12 @@ export function SoundMixerModal({
           </div>
 
           <span className="text-[11px] text-[#71717A] hidden sm:inline">
-            Duplo clique em qualquer canal para zerar
+            Duplo clique em qualquer barra para zerar
           </span>
         </div>
 
         {/* Presets */}
-        <div className="px-5 sm:px-6 pt-3 flex items-center gap-1.5 overflow-x-auto pb-1">
+        <div className="px-4 sm:px-6 pt-3 flex items-center gap-1.5 overflow-x-auto pb-1">
           {EQ_PRESETS.map((preset) => {
             const active = eq.preset === preset.id;
             return (
@@ -489,62 +514,91 @@ export function SoundMixerModal({
           })}
         </div>
 
-        {/* Console Fader Bank */}
-        <div className="px-4 sm:px-6 py-5">
-          <div className="rounded-xl bg-[#141419] border border-white/8 px-3 sm:px-6 py-5 grid grid-cols-4 gap-2 sm:gap-6">
-            <ChannelFader
-              id="eq-bass"
-              label="Graves"
-              freqLabel="120 Hz"
-              value={eq.bass}
-              min={-12}
-              max={12}
-              disabled={!eq.enabled}
-              onChange={(v) => onUpdateEq({ bass: v, preset: 'custom' })}
-              onReset={() => onUpdateEq({ bass: 0, preset: 'custom' })}
-            />
-            <ChannelFader
-              id="eq-mid"
-              label="Médios"
-              freqLabel="1.0 kHz"
-              value={eq.mid}
-              min={-12}
-              max={12}
-              disabled={!eq.enabled}
-              onChange={(v) => onUpdateEq({ mid: v, preset: 'custom' })}
-              onReset={() => onUpdateEq({ mid: 0, preset: 'custom' })}
-            />
-            <ChannelFader
-              id="eq-treble"
-              label="Agudos"
-              freqLabel="8.0 kHz"
-              value={eq.treble}
-              min={-12}
-              max={12}
-              disabled={!eq.enabled}
-              onChange={(v) => onUpdateEq({ treble: v, preset: 'custom' })}
-              onReset={() => onUpdateEq({ treble: 0, preset: 'custom' })}
-            />
-            <div className="border-l border-white/8 pl-2 sm:pl-6 flex justify-center">
-              <ChannelFader
-                id="eq-preamp"
-                label="Pré"
-                freqLabel="Ganho"
-                value={eq.preamp}
-                min={-6}
-                max={6}
-                disabled={!eq.enabled}
-                onChange={(v) => onUpdateEq({ preamp: v, preset: 'custom' })}
-                onReset={() => onUpdateEq({ preamp: 0, preset: 'custom' })}
-              />
+        {/* 10-Band Graphic EQ Fader Bank */}
+        <div className="px-4 sm:px-6 pt-3.5 pb-2">
+          <div className="rounded-xl bg-[#141419] border border-white/8 px-3 sm:px-4 py-4 overflow-x-auto">
+            <div className="flex items-stretch justify-between gap-1.5 sm:gap-2 min-w-[440px] sm:min-w-0">
+              {EQ_BANDS.map((band, index) => (
+                <BandFader
+                  key={band.key}
+                  id={`eq-band-${band.key}`}
+                  label={band.label}
+                  value={eq.bands[index]}
+                  disabled={!eq.enabled}
+                  onChange={(v) => onUpdateBand(index, v)}
+                  onReset={() => onUpdateBand(index, 0)}
+                />
+              ))}
             </div>
           </div>
         </div>
 
+        {/* Master Audio Controls: Sub-Bass Boost, Preamp & Stereo Balance */}
+        <div className="px-4 sm:px-6 py-3 grid sm:grid-cols-3 gap-3">
+          <div className={`rounded-xl bg-[#141419] border border-white/8 px-3.5 py-2.5 space-y-1.5 ${!eq.enabled ? 'opacity-45' : ''}`}>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-[#D4D4D8]">Sub-Graves (75 Hz)</span>
+              <span className="font-mono tabular-nums text-[#FF4D58]">{formatDb(eq.bassBoost)}</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={9}
+              step={0.5}
+              value={eq.bassBoost}
+              disabled={!eq.enabled}
+              aria-label="Reforço de sub-graves"
+              onChange={(e) => onUpdateEq({ bassBoost: Number(e.target.value), preset: 'custom' })}
+              className="w-full accent-[#E50914] cursor-pointer"
+            />
+          </div>
+
+          <div className={`rounded-xl bg-[#141419] border border-white/8 px-3.5 py-2.5 space-y-1.5 ${!eq.enabled ? 'opacity-45' : ''}`}>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-[#D4D4D8]">Pré-ganho</span>
+              <span className="font-mono tabular-nums text-[#E4E4E7]">{formatDb(eq.preamp)}</span>
+            </div>
+            <input
+              type="range"
+              min={-6}
+              max={6}
+              step={0.5}
+              value={eq.preamp}
+              disabled={!eq.enabled}
+              aria-label="Pré-ganho"
+              onChange={(e) => onUpdateEq({ preamp: Number(e.target.value), preset: 'custom' })}
+              className="w-full accent-[#E50914] cursor-pointer"
+            />
+          </div>
+
+          <div className="rounded-xl bg-[#141419] border border-white/8 px-3.5 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="font-medium text-[#D4D4D8]">Balanço L/R</span>
+              <button
+                type="button"
+                onClick={() => onUpdateEq({ balance: 0 })}
+                title="Clique para centralizar"
+                className="font-mono tabular-nums text-[#A1A1AA] hover:text-white cursor-pointer"
+              >
+                {balanceLabel}
+              </button>
+            </div>
+            <input
+              type="range"
+              min={-1}
+              max={1}
+              step={0.05}
+              value={eq.balance}
+              aria-label="Balanço estéreo esquerda direita"
+              onChange={(e) => onUpdateEq({ balance: Number(e.target.value) })}
+              className="w-full accent-[#E50914] cursor-pointer"
+            />
+          </div>
+        </div>
+
         {/* Integrated Deck Transport */}
-        <div className="px-5 sm:px-6 pb-6 pt-1 space-y-4 border-t border-white/8 bg-[#0B0B0F] rounded-b-none sm:rounded-b-2xl">
-          {/* Seek bar */}
-          <div className="flex items-center gap-3 pt-4 msc-range-group">
+        <div className="px-4 sm:px-6 pb-5 pt-1 space-y-3 border-t border-white/8 bg-[#0B0B0F] rounded-b-none sm:rounded-b-2xl">
+          <div className="flex items-center gap-3 pt-3 msc-range-group">
             <span className="font-mono text-[11px] tabular-nums text-[#A1A1AA] w-10 text-right">
               {formatDuration(currentTime)}
             </span>
@@ -572,7 +626,6 @@ export function SoundMixerModal({
             </span>
           </div>
 
-          {/* Transport buttons */}
           <div className="flex items-center justify-between gap-4">
             <button
               type="button"
@@ -644,7 +697,6 @@ export function SoundMixerModal({
               </button>
             </div>
 
-            {/* Volume */}
             <div className="hidden sm:flex items-center gap-2 w-28 msc-range-group">
               <button
                 type="button"

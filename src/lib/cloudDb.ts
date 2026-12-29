@@ -585,17 +585,17 @@ export async function deleteCloudMember(memberId: string): Promise<void> {
 /* -------------------------------------------------------------------------- */
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  driveFolderName: 'atualizacao0101',
   contactName: '',
   contactWhatsapp: '',
   contactInstagram: '',
   contactLink: '',
   missingFolderMessage:
-    'Não encontramos a pasta "atualizacao0101" no Google Drive desta conta. Entre em contato para adquirir a pasta e liberar todas as músicas no Mscplay.',
+    'Não encontramos a pasta de músicas no Google Drive desta conta. Entre em contato para adquirir a pasta e liberar todas as músicas no Mscplay.',
   updatedAt: 0,
 };
 
 export function subscribeAppSettings(onData: (settings: AppSettings) => void): () => void {
-  const path = 'settings/app';
   return onSnapshot(
     doc(db, 'settings', 'app'),
     (snap) => {
@@ -604,7 +604,9 @@ export function subscribeAppSettings(onData: (settings: AppSettings) => void): (
         return;
       }
       const d = snap.data() as Partial<AppSettings>;
+      const folderName = (d.driveFolderName || '').trim() || 'atualizacao0101';
       onData({
+        driveFolderName: folderName,
         contactName: d.contactName || '',
         contactWhatsapp: d.contactWhatsapp || '',
         contactInstagram: d.contactInstagram || '',
@@ -624,7 +626,9 @@ export async function saveAppSettings(settings: Omit<AppSettings, 'updatedAt'>):
   const path = 'settings/app';
   const rawLink = settings.contactLink.trim();
   const safeLink = rawLink && rawLink.startsWith('https://') ? truncate(rawLink, 500) : '';
+  const folderName = truncate((settings.driveFolderName || '').trim() || 'atualizacao0101', 120);
   const payload: AppSettings = {
+    driveFolderName: folderName,
     contactName: truncate(settings.contactName.trim(), 120),
     contactWhatsapp: truncate(settings.contactWhatsapp.trim(), 40),
     contactInstagram: truncate(settings.contactInstagram.trim(), 80),

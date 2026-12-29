@@ -83,9 +83,8 @@ export function AdminAuthModal({
             </div>
 
             <p className="text-xs text-[#D4D4D8] leading-relaxed">
-              O app busca a pasta <span className="font-mono text-white">atualizacao0101</span> no
-              seu Google Drive para liberar suas músicas e playlists. Somente a conta administradora
-              pode editar os dados de contato.
+              O app busca sua pasta de músicas no Google Drive para liberar faixas e playlists.
+              Somente a conta administradora pode editar a pasta e os dados de contato.
             </p>
 
             {authError && (
@@ -115,8 +114,8 @@ export function AdminAuthModal({
         ) : (
           <div className="space-y-5">
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Entre com sua conta Google para conectar seu Google Drive, carregar a pasta{' '}
-              <span className="font-mono text-white">atualizacao0101</span> e salvar suas playlists.
+              Entre com sua conta Google para conectar seu Google Drive, carregar sua pasta de
+              músicas e salvar suas playlists.
             </p>
 
             {authError && (

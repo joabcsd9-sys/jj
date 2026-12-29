@@ -109,6 +109,8 @@ function MscplayApp() {
   const [members, setMembers] = useState<LocalMember[]>([]);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
+  const targetFolderName =
+    (appSettings.driveFolderName || '').trim() || TARGET_DRIVE_FOLDER_NAME;
 
   // Navigation & UI state
   const [view, setView] = useState<NavView>({ type: 'home' });
@@ -199,7 +201,7 @@ function MscplayApp() {
       setDriveScanError(null);
       setScanProgress({ folders: 0, tracks: 0 });
       try {
-        const root = await findAtualizacaoFolder(driveToken, controller.signal);
+        const root = await findAtualizacaoFolder(driveToken, targetFolderName, controller.signal);
         if (cancelled) return;
         if (!root) {
           setFolders([]);
@@ -243,7 +245,7 @@ function MscplayApp() {
       cancelled = true;
       controller.abort();
     };
-  }, [authReady, activeUid, driveToken, scanNonce]);
+  }, [authReady, activeUid, driveToken, targetFolderName, scanNonce]);
 
   // Admin-only access list subscription
   useEffect(() => {
@@ -678,8 +680,7 @@ function MscplayApp() {
           <div className="space-y-2">
             <h1 className="text-xl font-semibold text-white">Ouça suas músicas em qualquer lugar</h1>
             <p className="text-sm text-[#A1A1AA] leading-relaxed">
-              Entre com sua conta Google para o app localizar a pasta{' '}
-              <span className="text-white font-mono">{TARGET_DRIVE_FOLDER_NAME}</span> no seu Drive e abrir todas as suas músicas.
+              Entre com sua conta Google para o app localizar a pasta de músicas no seu Drive e abrir todas as suas músicas.
             </p>
           </div>
           {authError && (
@@ -717,7 +718,7 @@ function MscplayApp() {
             <p className="text-sm text-[#A1A1AA] leading-relaxed">
               Confirme o acesso ao Google Drive da conta{' '}
               <span className="text-white font-medium">{googleUser.displayName}</span> para abrir a pasta{' '}
-              <span className="text-white font-mono">{TARGET_DRIVE_FOLDER_NAME}</span>.
+              <span className="text-white font-mono">{targetFolderName}</span>.
             </p>
           </div>
           {(authError || driveScanError) && (
@@ -756,7 +757,7 @@ function MscplayApp() {
           <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#E50914]/30 border-t-[#E50914] animate-spin" />
           <div className="space-y-1">
             <p className="text-sm font-medium text-white">
-              Buscando pasta “{TARGET_DRIVE_FOLDER_NAME}” no seu Google Drive...
+              Buscando pasta “{targetFolderName}” no seu Google Drive...
             </p>
             {(scanProgress.folders > 0 || scanProgress.tracks > 0) && (
               <p className="text-xs font-mono tabular-nums text-[#A1A1AA]">

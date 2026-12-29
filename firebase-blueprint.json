@@ -98,9 +98,10 @@
     },
     "AppSettings": {
       "title": "AppSettings",
-      "description": "Publicly readable (signed-in) contact details configured by the admin for acquiring the atualizacao0101 folder.",
+      "description": "Publicly readable (signed-in) contact details and Drive root folder name configured by the admin.",
       "type": "object",
       "properties": {
+        "driveFolderName": { "type": "string", "maxLength": 120 },
         "contactName": { "type": "string", "maxLength": 120 },
         "contactWhatsapp": { "type": "string", "maxLength": 40 },
         "contactInstagram": { "type": "string", "maxLength": 80 },

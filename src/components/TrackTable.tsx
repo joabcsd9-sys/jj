@@ -59,19 +59,19 @@ export function TrackTable({
     );
   }
 
+  const headerGridClass = showAlbumColumn
+    ? 'grid-cols-[1.75rem_minmax(0,1fr)_2.5rem] sm:grid-cols-[2rem_minmax(0,1fr)_3.75rem_4.5rem] md:grid-cols-[2.25rem_minmax(0,2fr)_minmax(0,1.1fr)_4.25rem_4.75rem]'
+    : 'grid-cols-[1.75rem_minmax(0,1fr)_2.5rem] sm:grid-cols-[2.25rem_minmax(0,1fr)_3.75rem_4.5rem]';
+
   return (
     <div className="w-full">
       <div
-        className={`grid items-center gap-4 px-4 pb-2.5 border-b border-white/8 text-xs text-[#A1A1AA] select-none ${
-          showAlbumColumn
-            ? 'grid-cols-[2.25rem_minmax(0,2fr)_minmax(0,1.1fr)_4.5rem_4.5rem]'
-            : 'grid-cols-[2.25rem_minmax(0,1fr)_4.5rem_4.5rem]'
-        }`}
+        className={`grid items-center gap-2.5 sm:gap-4 px-2 sm:px-4 pb-2.5 border-b border-white/8 text-xs text-[#A1A1AA] select-none ${headerGridClass}`}
       >
         <span className="text-center">#</span>
         <span>Título</span>
         {showAlbumColumn && <span className="hidden md:block">Álbum / Pasta</span>}
-        <span className="flex justify-end" aria-label="Duração">
+        <span className="hidden sm:flex justify-end" aria-label="Duração">
           <Clock className="w-3.5 h-3.5" />
         </span>
         <span className="sr-only">Ações</span>
@@ -88,19 +88,17 @@ export function TrackTable({
             <div
               key={track.id}
               onDoubleClick={() => (active ? onTogglePause() : onPlayTrack(track, tracks))}
-              className={`group relative grid items-center gap-4 px-4 py-2 rounded-md transition-colors ${
-                showAlbumColumn
-                  ? 'grid-cols-[2.25rem_minmax(0,2fr)_minmax(0,1.1fr)_4.5rem_4.5rem]'
-                  : 'grid-cols-[2.25rem_minmax(0,1fr)_4.5rem_4.5rem]'
-              } ${active ? 'bg-white/[0.08]' : 'hover:bg-white/[0.05]'}`}
+              className={`group relative grid items-center gap-2.5 sm:gap-4 px-2 sm:px-4 py-2 rounded-md transition-colors ${headerGridClass} ${
+                active ? 'bg-white/[0.08]' : 'hover:bg-white/[0.05]'
+              }`}
             >
               {/* Index / Play button */}
-              <div className="flex items-center justify-center w-9 h-9">
+              <div className="flex items-center justify-center w-7 sm:w-9 h-9">
                 <button
                   type="button"
                   onClick={() => (active ? onTogglePause() : onPlayTrack(track, tracks))}
                   aria-label={active && isPlaying ? `Pausar ${track.title}` : `Tocar ${track.title}`}
-                  className="w-8 h-8 flex items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:outline-[#E50914] rounded-full"
+                  className="w-7 h-7 sm:w-8 sm:h-8 flex items-center justify-center cursor-pointer focus-visible:outline-2 focus-visible:outline-[#E50914] rounded-full"
                 >
                   {active && isPlaying ? (
                     <>
@@ -129,7 +127,7 @@ export function TrackTable({
               <button
                 type="button"
                 onClick={() => (active ? onTogglePause() : onPlayTrack(track, tracks))}
-                className="flex items-center gap-3 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-[#E50914] rounded"
+                className="flex items-center gap-2.5 sm:gap-3 min-w-0 w-full text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-[#E50914] rounded"
               >
                 <CoverArt
                   coverUrl={track.coverDataUrl || track.coverUrl}
@@ -138,9 +136,9 @@ export function TrackTable({
                   fallbackCoverId={folder?.hasCover ? `folder:${folder.id}` : folder?.coverTrackId}
                   coverKey={folder?.coverKey}
                   alt={track.title}
-                  className="w-10 h-10 rounded"
+                  className="w-10 h-10 rounded shrink-0"
                 />
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div
                     className={`text-sm font-medium truncate ${
                       active ? 'text-[#FF4D58]' : 'text-[#F4F4F5]'
@@ -160,17 +158,17 @@ export function TrackTable({
               )}
 
               {/* Duration */}
-              <div className="text-right font-mono text-xs tabular-nums text-[#A1A1AA]">
+              <div className="hidden sm:block text-right font-mono text-xs tabular-nums text-[#A1A1AA]">
                 {track.duration > 0 ? formatDuration(track.duration) : '--:--'}
               </div>
 
               {/* Actions */}
-              <div className="flex items-center justify-end gap-1 relative">
+              <div className="flex items-center justify-end gap-0.5 sm:gap-1 relative">
                 <button
                   type="button"
                   onClick={() => onToggleLike(track.id)}
                   aria-label={liked ? 'Remover das curtidas' : 'Curtir música'}
-                  className={`p-2 rounded-full transition-colors cursor-pointer ${
+                  className={`hidden sm:inline-flex p-2 rounded-full transition-colors cursor-pointer ${
                     liked
                       ? 'text-[#E50914]'
                       : 'text-[#A1A1AA] opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:text-white'
@@ -183,7 +181,7 @@ export function TrackTable({
                   type="button"
                   onClick={() => setMenuTrackId(menuOpen ? null : track.id)}
                   aria-label="Mais opções"
-                  className="p-2 rounded-full text-[#A1A1AA] hover:text-white opacity-70 group-hover:opacity-100 transition-colors cursor-pointer"
+                  className="p-2 rounded-full text-[#A1A1AA] hover:text-white opacity-80 group-hover:opacity-100 transition-colors cursor-pointer"
                 >
                   <MoreHorizontal className="w-4 h-4" />
                 </button>
@@ -196,6 +194,20 @@ export function TrackTable({
                       aria-hidden="true"
                     />
                     <div className="absolute right-0 top-full mt-1 z-40 w-56 rounded-lg bg-[#1C1C22] border border-white/10 shadow-2xl py-1.5 text-sm">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onToggleLike(track.id);
+                          setMenuTrackId(null);
+                        }}
+                        className="w-full sm:hidden flex items-center gap-2.5 px-3.5 py-2 text-left text-[#E4E4E7] hover:bg-white/8 cursor-pointer"
+                      >
+                        <Heart
+                          className={`w-4 h-4 ${liked ? 'text-[#E50914] fill-[#E50914]' : 'text-[#A1A1AA]'}`}
+                        />
+                        {liked ? 'Remover das curtidas' : 'Curtir música'}
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => {

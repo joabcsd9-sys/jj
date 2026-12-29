@@ -56,7 +56,10 @@ export function AdminPanel({
   onOpenFolder,
   onSignOut,
 }: AdminPanelProps) {
-  // Contact settings state
+  // Contact & Drive folder settings state
+  const [driveFolderName, setDriveFolderName] = useState(
+    settings.driveFolderName || TARGET_DRIVE_FOLDER_NAME
+  );
   const [contactName, setContactName] = useState(settings.contactName);
   const [contactWhatsapp, setContactWhatsapp] = useState(settings.contactWhatsapp);
   const [contactInstagram, setContactInstagram] = useState(settings.contactInstagram);
@@ -72,6 +75,7 @@ export function AdminPanel({
   const [memberError, setMemberError] = useState<string | null>(null);
 
   useEffect(() => {
+    setDriveFolderName(settings.driveFolderName || TARGET_DRIVE_FOLDER_NAME);
     setContactName(settings.contactName);
     setContactWhatsapp(settings.contactWhatsapp);
     setContactInstagram(settings.contactInstagram);
@@ -79,6 +83,7 @@ export function AdminPanel({
     setMissingFolderMessage(settings.missingFolderMessage);
   }, [settings]);
 
+  const activeFolderName = (settings.driveFolderName || '').trim() || TARGET_DRIVE_FOLDER_NAME;
   const approvedCount = members.filter((m) => m.status === 'approved').length;
   const revokedCount = members.filter((m) => m.status === 'revoked').length;
 
@@ -90,19 +95,29 @@ export function AdminPanel({
       setSettingsError('O link externo deve começar com https://');
       return;
     }
+    const cleanFolder = driveFolderName.trim() || TARGET_DRIVE_FOLDER_NAME;
 
     setSavingSettings(true);
     try {
       await saveAppSettings({
+        driveFolderName: cleanFolder,
         contactName,
         contactWhatsapp,
         contactInstagram,
         contactLink: trimmedLink,
         missingFolderMessage,
       });
-      onNotify('Contato salvo com sucesso.');
+      setDriveFolderName(cleanFolder);
+      onNotify(
+        cleanFolder !== activeFolderName
+          ? `Salvo! Buscando pasta "${cleanFolder}" no Google Drive.`
+          : 'Configurações salvas com sucesso.'
+      );
+      if (cleanFolder !== activeFolderName) {
+        onRescanDrive();
+      }
     } catch {
-      setSettingsError('Não foi possível salvar seu contato agora.');
+      setSettingsError('Não foi possível salvar as configurações agora.');
     } finally {
       setSavingSettings(false);
     }
@@ -182,7 +197,7 @@ export function AdminPanel({
             Configurações do Mscplay
           </h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            O app busca automaticamente a pasta <span className="text-white font-mono">{TARGET_DRIVE_FOLDER_NAME}</span> no Google Drive de cada conta conectada.
+            O app busca automaticamente a pasta <span className="text-white font-mono">{activeFolderName}</span> no Google Drive de cada conta conectada.
           </p>
         </div>
 
@@ -232,7 +247,7 @@ export function AdminPanel({
             <div>
               <div className="text-xs text-[#A1A1AA]">Pasta no Drive</div>
               <div className="mt-1 text-lg font-bold font-mono text-[#FF4D58] truncate">
-                {TARGET_DRIVE_FOLDER_NAME}
+                {activeFolderName}
               </div>
             </div>
             <div>
@@ -267,11 +282,27 @@ export function AdminPanel({
           >
             <div>
               <h2 className="text-base font-semibold text-white">
-                Contato para quem ainda não tem a pasta
+                Pasta do Drive e contato
               </h2>
               <p className="mt-1 text-xs text-[#A1A1AA] leading-relaxed">
-                Essas informações aparecem automaticamente quando alguém entra no app e a pasta{' '}
-                <strong className="text-white">{TARGET_DRIVE_FOLDER_NAME}</strong> não é encontrada no Google Drive dessa conta.
+                Você pode alterar o nome da pasta que o app procura no Google Drive e definir o contato exibido quando ela não for encontrada.
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-[#D4D4D8] mb-1.5">
+                Nome da pasta no Google Drive
+              </label>
+              <input
+                type="text"
+                maxLength={120}
+                value={driveFolderName}
+                onChange={(e) => setDriveFolderName(e.target.value)}
+                placeholder={TARGET_DRIVE_FOLDER_NAME}
+                className="w-full px-3.5 py-2.5 rounded-lg bg-[#0A0A0C] border border-white/10 text-sm font-mono text-white placeholder-[#71717A] focus:outline-none focus:border-[#E50914]"
+              />
+              <p className="mt-1 text-[11px] text-[#71717A]">
+                Se você renomear a pasta no Google Drive, basta atualizar aqui e salvar.
               </p>
             </div>
 
@@ -369,7 +400,7 @@ export function AdminPanel({
           <section className="space-y-3">
             <h2 className="text-base font-semibold text-white flex items-center gap-2">
               <HardDrive className="w-4 h-4 text-[#E50914]" />
-              Pastas encontradas em “{TARGET_DRIVE_FOLDER_NAME}”
+              Pastas encontradas em “{activeFolderName}”
             </h2>
             {folders.length === 0 ? (
               <p className="text-sm text-[#71717A]">
@@ -421,7 +452,7 @@ export function AdminPanel({
             <div>
               <h2 className="text-base font-semibold text-white">Lista de clientes</h2>
               <p className="text-xs text-[#A1A1AA] mt-0.5">
-                Controle pessoal dos e-mails que já adquiriram a pasta “{TARGET_DRIVE_FOLDER_NAME}”.
+                Controle pessoal dos e-mails que já adquiriram a pasta “{activeFolderName}”.
               </p>
             </div>
 
