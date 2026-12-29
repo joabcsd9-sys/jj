@@ -66,7 +66,7 @@ interface PlayerBarProps {
   onCycleRepeat: () => void;
   onToggleLike: () => void;
   onToggleQueue: () => void;
-  onStreamError: (message: string) => void;
+  onStreamError: (message: string) => boolean | void;
 }
 
 export function PlayerBar({
@@ -385,8 +385,10 @@ export function PlayerBar({
         }}
         onError={() => {
           if (streamUrl) {
-            onStreamError('Não foi possível reproduzir este arquivo de áudio.');
-            onSetPlaying(false);
+            const retrying = onStreamError('Não foi possível reproduzir este arquivo de áudio.');
+            if (!retrying) {
+              onSetPlaying(false);
+            }
           }
         }}
       />

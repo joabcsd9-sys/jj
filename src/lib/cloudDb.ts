@@ -20,7 +20,7 @@ import {
 } from 'firebase/storage';
 import { auth, db, FIREBASE_PROJECT_ID, handleFirestoreError, OperationType, storage } from './firebase';
 import { truncate } from './covers';
-import type { LocalMember, MusicFolder, MusicTrack, Playlist } from './types';
+import type { AppSettings, LocalMember, MusicFolder, MusicTrack, Playlist } from './types';
 
 function safeExtFromName(fileName: string, mimeType: string): string {
   const match = fileName.toLowerCase().match(/\.([a-z0-9]{2,5})$/);
@@ -577,5 +577,67 @@ export async function deleteCloudMember(memberId: string): Promise<void> {
     await deleteDoc(doc(db, 'accessList', memberId));
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                     App Contact Settings (settings/app)                    */
+/* -------------------------------------------------------------------------- */
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  contactName: '',
+  contactWhatsapp: '',
+  contactInstagram: '',
+  contactLink: '',
+  missingFolderMessage:
+    'Não encontramos a pasta "atualizacao0101" no Google Drive desta conta. Entre em contato para adquirir a pasta e liberar todas as músicas no Mscplay.',
+  updatedAt: 0,
+};
+
+export function subscribeAppSettings(onData: (settings: AppSettings) => void): () => void {
+  const path = 'settings/app';
+  return onSnapshot(
+    doc(db, 'settings', 'app'),
+    (snap) => {
+      if (!snap.exists()) {
+        onData(DEFAULT_APP_SETTINGS);
+        return;
+      }
+      const d = snap.data() as Partial<AppSettings>;
+      onData({
+        contactName: d.contactName || '',
+        contactWhatsapp: d.contactWhatsapp || '',
+        contactInstagram: d.contactInstagram || '',
+        contactLink: d.contactLink || '',
+        missingFolderMessage:
+          d.missingFolderMessage || DEFAULT_APP_SETTINGS.missingFolderMessage,
+        updatedAt: d.updatedAt || 0,
+      });
+    },
+    () => {
+      onData(DEFAULT_APP_SETTINGS);
+    }
+  );
+}
+
+export async function saveAppSettings(settings: Omit<AppSettings, 'updatedAt'>): Promise<void> {
+  const path = 'settings/app';
+  const rawLink = settings.contactLink.trim();
+  const safeLink = rawLink && rawLink.startsWith('https://') ? truncate(rawLink, 500) : '';
+  const payload: AppSettings = {
+    contactName: truncate(settings.contactName.trim(), 120),
+    contactWhatsapp: truncate(settings.contactWhatsapp.trim(), 40),
+    contactInstagram: truncate(settings.contactInstagram.trim(), 80),
+    contactLink: safeLink,
+    missingFolderMessage: truncate(
+      settings.missingFolderMessage.trim() || DEFAULT_APP_SETTINGS.missingFolderMessage,
+      500
+    ),
+    updatedAt: Date.now(),
+  };
+  try {
+    await setDoc(doc(db, 'settings', 'app'), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }

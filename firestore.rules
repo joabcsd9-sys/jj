@@ -263,6 +263,31 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(memberId);
     }
 
+    function isValidAppSettings(data) {
+      return data.keys().hasAll([
+        'contactName', 'contactWhatsapp', 'contactInstagram',
+        'contactLink', 'missingFolderMessage', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'contactName', 'contactWhatsapp', 'contactInstagram',
+        'contactLink', 'missingFolderMessage', 'updatedAt'
+      ])
+      && data.contactName is string && data.contactName.size() <= 120
+      && data.contactWhatsapp is string && data.contactWhatsapp.size() <= 40
+      && data.contactInstagram is string && data.contactInstagram.size() <= 80
+      && (data.contactLink == '' || (data.contactLink is string && data.contactLink.size() <= 500 && data.contactLink.matches('^https://.*$')))
+      && data.missingFolderMessage is string && data.missingFolderMessage.size() <= 500
+      && data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    // Contact details for acquiring the atualizacao0101 folder
+    match /settings/app {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create, update: if isAdmin() && isValidAppSettings(request.resource.data);
+      allow delete: if false;
+    }
+
     // Connection test probe
     match /test/connection {
       allow get: if isSignedIn();

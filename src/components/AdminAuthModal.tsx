@@ -83,8 +83,9 @@ export function AdminAuthModal({
             </div>
 
             <p className="text-xs text-[#D4D4D8] leading-relaxed">
-              Sua conta pode ouvir todas as músicas compartilhadas do Google Drive. Somente a conta
-              administradora pode vincular ou remover pastas.
+              O app busca a pasta <span className="font-mono text-white">atualizacao0101</span> no
+              seu Google Drive para liberar suas músicas e playlists. Somente a conta administradora
+              pode editar os dados de contato.
             </p>
 
             {authError && (
@@ -97,7 +98,7 @@ export function AdminAuthModal({
               <GoogleSignInButton
                 onClick={() => void onSignIn()}
                 loading={authLoading}
-                label="Conectar Google Drive / Trocar conta"
+                label="Trocar conta Google"
                 fullWidth
               />
               <button
@@ -114,8 +115,8 @@ export function AdminAuthModal({
         ) : (
           <div className="space-y-5">
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              As músicas ficam no Google Drive e o Firebase guarda apenas login e dados leves.
-              Conecte sua conta Google para ouvir em qualquer dispositivo.
+              Entre com sua conta Google para conectar seu Google Drive, carregar a pasta{' '}
+              <span className="font-mono text-white">atualizacao0101</span> e salvar suas playlists.
             </p>
 
             {authError && (

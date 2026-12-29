@@ -68,6 +68,15 @@ export interface Playlist {
   updatedAt: number;
 }
 
+export interface AppSettings {
+  contactName: string;
+  contactWhatsapp: string;
+  contactInstagram: string;
+  contactLink: string;
+  missingFolderMessage: string;
+  updatedAt: number;
+}
+
 export type RepeatMode = 'off' | 'all' | 'one';
 
 export type NavView =

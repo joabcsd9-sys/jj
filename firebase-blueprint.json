@@ -95,6 +95,20 @@
         "updatedAt": { "type": "number" }
       },
       "required": ["id", "email", "displayName", "note", "role", "status", "createdAt", "updatedAt"]
+    },
+    "AppSettings": {
+      "title": "AppSettings",
+      "description": "Publicly readable (signed-in) contact details configured by the admin for acquiring the atualizacao0101 folder.",
+      "type": "object",
+      "properties": {
+        "contactName": { "type": "string", "maxLength": 120 },
+        "contactWhatsapp": { "type": "string", "maxLength": 40 },
+        "contactInstagram": { "type": "string", "maxLength": 80 },
+        "contactLink": { "type": "string", "maxLength": 500 },
+        "missingFolderMessage": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["contactName", "contactWhatsapp", "contactInstagram", "contactLink", "missingFolderMessage", "updatedAt"]
     }
   },
   "firestore": {
@@ -117,6 +131,10 @@
     "/accessList/{memberId}": {
       "schema": { "$ref": "#/entities/AccessMember" },
       "description": "Admin-only listener list (contains email PII)."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/AppSettings" },
+      "description": "App contact configuration readable by signed-in users and writable only by admin."
     }
   }
 }

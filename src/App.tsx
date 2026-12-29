@@ -19,13 +19,13 @@ import {
 } from 'lucide-react';
 import { testFirestoreConnection } from './lib/firebase';
 import {
+  DEFAULT_APP_SETTINGS,
   deleteCloudPlaylist,
   deleteCloudTrack,
   saveCloudPlaylist,
   setCloudTrackLiked,
   subscribeAccessList,
-  subscribeFolders,
-  subscribeTracks,
+  subscribeAppSettings,
   subscribeUserLikes,
   subscribeUserPlaylists,
   updateCloudFolder,
@@ -41,11 +41,14 @@ import {
   type GoogleUserProfile,
 } from './lib/googleAuth';
 import {
-  clearDriveAudioCache,
-  DriveAccessError,
+  clearDriveLibraryCache,
   DriveAuthError,
+  fetchDriveTrackCoverLazy,
+  findAtualizacaoFolder,
   loadDriveAudioObjectUrl,
-} from './lib/googleDrive';
+  scanAtualizacaoLibrary,
+  TARGET_DRIVE_FOLDER_NAME,
+} from './lib/driveLibrary';
 import {
   createSafeId,
   formatTotalDuration,
@@ -53,6 +56,7 @@ import {
   getGreetingPtBr,
 } from './lib/covers';
 import type {
+  AppSettings,
   CoverKey,
   LocalMember,
   MusicFolder,
@@ -71,6 +75,7 @@ import { AdminPanel } from './components/AdminPanel';
 import { SearchView, type ArtistSummary } from './components/SearchView';
 import { AdminAuthModal } from './components/AdminAuthModal';
 import { GoogleSignInButton } from './components/GoogleSignInButton';
+import { MissingFolderScreen } from './components/MissingFolderScreen';
 
 const MAX_PLAYLIST_TRACKS = 100;
 
@@ -84,16 +89,25 @@ function MscplayApp() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [adminAuthOpen, setAdminAuthOpen] = useState(false);
   const pendingAdminViewRef = useRef<NavView | null>(null);
-  const pendingDriveTrackRef = useRef<MusicTrack | null>(null);
   const driveAbortRef = useRef<AbortController | null>(null);
   const isAdmin = Boolean(googleUser?.isOwner);
 
-  // Cloud Firestore state (shared folders & tracks across all devices)
+  // Per-account Google Drive "atualizacao0101" state
+  const [driveStatus, setDriveStatus] = useState<'idle' | 'checking' | 'ready' | 'missing'>('idle');
+  const [driveScanError, setDriveScanError] = useState<string | null>(null);
+  const [scanProgress, setScanProgress] = useState<{ folders: number; tracks: number }>({
+    folders: 0,
+    tracks: 0,
+  });
+  const [scanNonce, setScanNonce] = useState(0);
+
+  // App state (Drive library + Firestore personal playlists/likes/contact)
   const [folders, setFolders] = useState<MusicFolder[]>([]);
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [members, setMembers] = useState<LocalMember[]>([]);
+  const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
 
   // Navigation & UI state
@@ -143,52 +157,93 @@ function MscplayApp() {
     };
   }, []);
 
-  // Subscribe to shared cloud folders, tracks, and user playlists/likes when signed in
+  // Subscribe to Firestore personal playlists, likes, and admin contact info
   const activeUid = googleUser?.uid || null;
   useEffect(() => {
     if (!authReady || !activeUid) {
-      setFolders([]);
-      setTracks([]);
       setPlaylists([]);
       setLikedIds(new Set());
       setMembers([]);
+      setAppSettings(DEFAULT_APP_SETTINGS);
+      return;
+    }
+
+    const unsubPlaylists = subscribeUserPlaylists(activeUid, setPlaylists);
+    const unsubLikes = subscribeUserLikes(activeUid, (ids) => setLikedIds(new Set(ids)));
+    const unsubSettings = subscribeAppSettings(setAppSettings);
+
+    return () => {
+      unsubPlaylists();
+      unsubLikes();
+      unsubSettings();
+    };
+  }, [authReady, activeUid]);
+
+  // Search the signed-in user's Google Drive for "atualizacao0101" and scan subfolders
+  useEffect(() => {
+    if (!authReady || !activeUid || !driveToken) {
+      setFolders([]);
+      setTracks([]);
+      setDriveStatus('idle');
+      setDriveScanError(null);
       setLoadingLibrary(false);
       return;
     }
 
-    setLoadingLibrary(true);
-    let foldersLoaded = false;
-    let tracksLoaded = false;
-    const markDone = () => {
-      if (foldersLoaded && tracksLoaded) setLoadingLibrary(false);
+    let cancelled = false;
+    const controller = new AbortController();
+
+    const runScan = async () => {
+      setDriveStatus('checking');
+      setLoadingLibrary(true);
+      setDriveScanError(null);
+      setScanProgress({ folders: 0, tracks: 0 });
+      try {
+        const root = await findAtualizacaoFolder(driveToken, controller.signal);
+        if (cancelled) return;
+        if (!root) {
+          setFolders([]);
+          setTracks([]);
+          setDriveStatus('missing');
+          return;
+        }
+
+        const snapshot = await scanAtualizacaoLibrary(driveToken, root, {
+          maxFolders: 120,
+          signal: controller.signal,
+          onProgress: (folderCount, trackCount) => {
+            if (!cancelled) setScanProgress({ folders: folderCount, tracks: trackCount });
+          },
+        });
+        if (cancelled) return;
+        setFolders(snapshot.folders);
+        setTracks(snapshot.tracks);
+        setDriveStatus('ready');
+      } catch (err) {
+        if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
+        if (err instanceof DriveAuthError) {
+          clearInMemoryAccessToken();
+          setDriveScanError('Sua conexão com o Google Drive expirou. Reconecte para continuar.');
+          setDriveStatus('idle');
+          return;
+        }
+        setDriveScanError(
+          err instanceof Error
+            ? err.message
+            : 'Não foi possível verificar seu Google Drive agora.'
+        );
+        setDriveStatus('missing');
+      } finally {
+        if (!cancelled) setLoadingLibrary(false);
+      }
     };
 
-    const unsubFolders = subscribeFolders(
-      (list) => {
-        setFolders(list);
-        foldersLoaded = true;
-        markDone();
-      },
-      (msg) => notify(msg)
-    );
-    const unsubTracks = subscribeTracks(
-      (list) => {
-        setTracks(list);
-        tracksLoaded = true;
-        markDone();
-      },
-      (msg) => notify(msg)
-    );
-    const unsubPlaylists = subscribeUserPlaylists(activeUid, setPlaylists);
-    const unsubLikes = subscribeUserLikes(activeUid, (ids) => setLikedIds(new Set(ids)));
-
+    void runScan();
     return () => {
-      unsubFolders();
-      unsubTracks();
-      unsubPlaylists();
-      unsubLikes();
+      cancelled = true;
+      controller.abort();
     };
-  }, [authReady, activeUid, notify]);
+  }, [authReady, activeUid, driveToken, scanNonce]);
 
   // Admin-only access list subscription
   useEffect(() => {
@@ -324,7 +379,6 @@ function MscplayApp() {
   const clearPlayback = useCallback(() => {
     driveAbortRef.current?.abort();
     driveAbortRef.current = null;
-    pendingDriveTrackRef.current = null;
     setStreamUrl(null);
     setCurrentTrack(null);
     setQueue([]);
@@ -334,9 +388,12 @@ function MscplayApp() {
 
   const handleGoogleSignOut = useCallback(async () => {
     clearPlayback();
-    clearDriveAudioCache();
+    clearDriveLibraryCache();
     await signOutGoogle();
     setGoogleUser(null);
+    setFolders([]);
+    setTracks([]);
+    setDriveStatus('idle');
     pendingAdminViewRef.current = null;
     setAuthError(null);
     setAdminAuthOpen(false);
@@ -344,92 +401,77 @@ function MscplayApp() {
     notify('Você saiu da sua conta Google.');
   }, [clearPlayback, notify]);
 
-  const loadLocalAudioForTrack = useCallback(
-    async (track: MusicTrack, tokenOverride?: string | null) => {
-      driveAbortRef.current?.abort();
-      setLoadingStream(true);
-      setStreamError(null);
-
-      try {
-        if (track.driveFileId) {
-          const token = tokenOverride ?? getInMemoryAccessToken();
-          if (!token) {
-            pendingDriveTrackRef.current = track;
-            setIsPlaying(false);
-            setStreamError('Conecte o Google Drive para reproduzir esta música.');
-            setAuthError('Confirme o acesso de leitura ao Google Drive para ouvir as faixas.');
-            setAdminAuthOpen(true);
-            return;
-          }
-
-          const controller = new AbortController();
-          driveAbortRef.current = controller;
-          const objectUrl = await loadDriveAudioObjectUrl(
-            token,
-            track.driveFileId,
-            controller.signal
-          );
-          if (controller.signal.aborted) return;
-          pendingDriveTrackRef.current = null;
-          setStreamUrl(objectUrl);
-          return;
-        }
-
+  const loadLocalAudioForTrack = useCallback(async (track: MusicTrack) => {
+    driveAbortRef.current?.abort();
+    setLoadingStream(true);
+    setStreamError(null);
+    try {
+      if (!track.driveFileId) {
         if (!track.audioUrl || !track.audioUrl.startsWith('https://')) {
           throw new Error('Link de áudio indisponível para esta faixa.');
         }
         setStreamUrl(track.audioUrl);
-      } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
-        if (err instanceof DriveAuthError) {
-          clearInMemoryAccessToken();
-          pendingDriveTrackRef.current = track;
-          setStreamError('Sua conexão com o Google Drive expirou. Reconecte para ouvir.');
-          setAuthError('Sua conexão com o Google Drive expirou. Clique abaixo para reconectar.');
-          setAdminAuthOpen(true);
-          setIsPlaying(false);
-          return;
-        }
-        if (err instanceof DriveAccessError) {
-          setStreamError(err.message);
-          setIsPlaying(false);
-          return;
-        }
-        setStreamError(err instanceof Error ? err.message : 'Erro ao carregar áudio.');
-        setIsPlaying(false);
-      } finally {
-        setLoadingStream(false);
+        return;
       }
-    },
-    []
-  );
 
-  const handleReconnectDrive = useCallback(async () => {
-    setAuthLoading(true);
-    setAuthError(null);
-    try {
-      const profile = await signInWithGoogleBrowser();
-      if (!profile) return;
-      setGoogleUser(profile);
-      const freshToken = getInMemoryAccessToken();
-      if (freshToken) {
-        setAdminAuthOpen(false);
-        notify('Google Drive conectado.');
-        const waiting = pendingDriveTrackRef.current;
-        if (waiting) {
-          pendingDriveTrackRef.current = null;
-          setIsPlaying(true);
-          void loadLocalAudioForTrack(waiting, freshToken);
-        }
+      const token = getInMemoryAccessToken();
+      if (!token) {
+        setIsPlaying(false);
+        setStreamError('Reconecte ao Google Drive para reproduzir esta música.');
+        return;
       }
+
+      const controller = new AbortController();
+      driveAbortRef.current = controller;
+      const objectUrl = await loadDriveAudioObjectUrl(token, track.driveFileId, controller.signal);
+      if (controller.signal.aborted) return;
+      setStreamUrl(objectUrl);
+
+      // Lazily read original embedded cover art & tags in the background
+      void fetchDriveTrackCoverLazy(token, track).then((meta) => {
+        if (!meta?.coverDataUrl) return;
+        setTracks((prev) =>
+          prev.map((t) =>
+            t.id === track.id
+              ? {
+                  ...t,
+                  coverDataUrl: meta.coverDataUrl || t.coverDataUrl,
+                  hasCover: true,
+                }
+              : t
+          )
+        );
+        setCurrentTrack((prev) =>
+          prev && prev.id === track.id
+            ? { ...prev, coverDataUrl: meta.coverDataUrl || prev.coverDataUrl, hasCover: true }
+            : prev
+        );
+        setFolders((prev) =>
+          prev.map((f) =>
+            f.id === track.folderId && !f.coverDataUrl
+              ? { ...f, coverDataUrl: meta.coverDataUrl || f.coverDataUrl }
+              : f
+          )
+        );
+      });
     } catch (err) {
-      const msg = mapGoogleAuthError(err);
-      setAuthError(msg);
-      notify(msg);
+      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (err instanceof DriveAuthError) {
+        clearInMemoryAccessToken();
+        setStreamError('Conexão com o Google Drive expirou. Reconecte para continuar.');
+      } else {
+        setStreamError(err instanceof Error ? err.message : 'Erro ao carregar áudio.');
+      }
+      setIsPlaying(false);
     } finally {
-      setAuthLoading(false);
+      setLoadingStream(false);
     }
-  }, [loadLocalAudioForTrack, notify]);
+  }, []);
+
+  const handlePlayerStreamError = useCallback((msg: string): boolean => {
+    setStreamError(msg);
+    return false;
+  }, []);
 
   const handlePlayTrack = useCallback(
     (track: MusicTrack, contextTracks: MusicTrack[]) => {
@@ -620,7 +662,7 @@ function MscplayApp() {
     );
   }
 
-  // Signed-out gate: sign in with Google to access the shared cloud library across devices
+  // Signed-out gate: sign in with Google to locate "atualizacao0101" in Drive
   if (!googleUser) {
     return (
       <div className="min-h-screen w-full bg-[#0A0A0C] flex items-center justify-center p-6 relative overflow-hidden">
@@ -636,7 +678,8 @@ function MscplayApp() {
           <div className="space-y-2">
             <h1 className="text-xl font-semibold text-white">Ouça suas músicas em qualquer lugar</h1>
             <p className="text-sm text-[#A1A1AA] leading-relaxed">
-              Entre com sua conta Google para conectar ao Google Drive, acessar as pastas compartilhadas e salvar suas playlists em qualquer dispositivo.
+              Entre com sua conta Google para o app localizar a pasta{' '}
+              <span className="text-white font-mono">{TARGET_DRIVE_FOLDER_NAME}</span> no seu Drive e abrir todas as suas músicas.
             </p>
           </div>
           {authError && (
@@ -653,6 +696,95 @@ function MscplayApp() {
           </div>
         </div>
       </div>
+    );
+  }
+
+  // Signed in, but Google Drive in-memory token was cleared on page refresh
+  if (!driveToken && view.type !== 'admin') {
+    return (
+      <div className="min-h-screen w-full bg-[#0A0A0C] flex items-center justify-center p-6 relative overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[640px] h-[420px] rounded-full opacity-25 blur-3xl"
+          style={{ background: 'radial-gradient(circle, #E50914 0%, transparent 70%)' }}
+        />
+        <div className="relative w-full max-w-md rounded-2xl border border-white/10 bg-[#131317]/95 p-8 sm:p-10 shadow-2xl text-center space-y-6">
+          <div className="font-[family-name:var(--font-display)] text-3xl font-bold tracking-tight text-white">
+            Msc<span className="text-[#E50914]">play</span>
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-xl font-semibold text-white">Conectar Google Drive</h1>
+            <p className="text-sm text-[#A1A1AA] leading-relaxed">
+              Confirme o acesso ao Google Drive da conta{' '}
+              <span className="text-white font-medium">{googleUser.displayName}</span> para abrir a pasta{' '}
+              <span className="text-white font-mono">{TARGET_DRIVE_FOLDER_NAME}</span>.
+            </p>
+          </div>
+          {(authError || driveScanError) && (
+            <p className="text-xs text-[#FF4D58] leading-relaxed" role="alert">
+              {authError || driveScanError}
+            </p>
+          )}
+          <div className="space-y-3">
+            <GoogleSignInButton
+              onClick={() => void handleGoogleSignIn()}
+              loading={authLoading}
+              label="Conectar Google Drive"
+              fullWidth
+            />
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignOut()}
+              className="text-xs text-[#A1A1AA] hover:text-white cursor-pointer"
+            >
+              Trocar conta Google
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Searching Google Drive for "atualizacao0101"
+  if (driveStatus === 'checking' && view.type !== 'admin') {
+    return (
+      <div className="min-h-screen w-full bg-[#0A0A0C] flex items-center justify-center p-6">
+        <div className="text-center space-y-4">
+          <div className="font-[family-name:var(--font-display)] text-2xl font-bold tracking-tight text-white">
+            Msc<span className="text-[#E50914]">play</span>
+          </div>
+          <div className="w-8 h-8 mx-auto rounded-full border-2 border-[#E50914]/30 border-t-[#E50914] animate-spin" />
+          <div className="space-y-1">
+            <p className="text-sm font-medium text-white">
+              Buscando pasta “{TARGET_DRIVE_FOLDER_NAME}” no seu Google Drive...
+            </p>
+            {(scanProgress.folders > 0 || scanProgress.tracks > 0) && (
+              <p className="text-xs font-mono tabular-nums text-[#A1A1AA]">
+                {scanProgress.folders} pasta{scanProgress.folders === 1 ? '' : 's'} ·{' '}
+                {scanProgress.tracks} música{scanProgress.tracks === 1 ? '' : 's'} encontrada
+                {scanProgress.tracks === 1 ? '' : 's'}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Folder "atualizacao0101" not found in this Google account's Drive
+  if (driveStatus === 'missing' && view.type !== 'admin') {
+    return (
+      <MissingFolderScreen
+        userName={googleUser.displayName}
+        userEmail={googleUser.email}
+        isAdmin={isAdmin}
+        settings={appSettings}
+        checking={loadingLibrary}
+        errorMessage={driveScanError}
+        onRetry={() => setScanNonce((n) => n + 1)}
+        onOpenAdminSettings={() => setView({ type: 'admin', tab: 'upload' })}
+        onSignOut={handleGoogleSignOut}
+      />
     );
   }
 
@@ -1694,15 +1826,14 @@ function MscplayApp() {
               <AdminPanel
                 tab={view.tab}
                 onTabChange={(nextTab) => setView({ type: 'admin', tab: nextTab })}
-                driveToken={driveToken}
-                onReconnectDrive={handleReconnectDrive}
-                onDriveTokenExpired={clearInMemoryAccessToken}
+                settings={appSettings}
                 folders={folders}
                 tracks={tracks}
                 members={members}
+                scanningDrive={driveStatus === 'checking'}
+                onRescanDrive={() => setScanNonce((n) => n + 1)}
                 onNotify={notify}
                 onOpenFolder={(folderId) => navigate({ type: 'folder', folderId })}
-                onClearPlayback={clearPlayback}
                 onSignOut={handleGoogleSignOut}
               />
             )}
@@ -1748,7 +1879,7 @@ function MscplayApp() {
           if (currentTrack) void handleToggleLike(currentTrack.id);
         }}
         onToggleQueue={() => setQueueOpen((q) => !q)}
-        onStreamError={(msg) => setStreamError(msg)}
+        onStreamError={handlePlayerStreamError}
       />
 
       {/* Modals */}
@@ -1762,7 +1893,7 @@ function MscplayApp() {
           setAuthError(null);
           pendingAdminViewRef.current = null;
         }}
-        onSignIn={googleUser ? handleReconnectDrive : handleGoogleSignIn}
+        onSignIn={handleGoogleSignIn}
         onSignOut={handleGoogleSignOut}
       />
       <PlaylistModal

@@ -23,7 +23,7 @@ for (const scope of SCOPES) {
 }
 provider.setCustomParameters({ prompt: 'select_account' });
 
-// Cache OAuth access token strictly in memory (never in localStorage/sessionStorage).
+// Keep Google Drive OAuth access token strictly in memory (never in localStorage/sessionStorage).
 let cachedAccessToken: string | null = null;
 let isSigningIn = false;
 const tokenListeners = new Set<(token: string | null) => void>();
@@ -135,7 +135,6 @@ export async function signInWithGoogleBrowser(): Promise<GoogleUserProfile | nul
       typeof err === 'object' && err !== null && 'code' in err
         ? String((err as { code: unknown }).code)
         : '';
-    // Outside an iframe (e.g. Vercel or mobile browsers), redirect seamlessly avoids popup blockers.
     if (code === 'auth/popup-blocked' && !isInsideIframe()) {
       await signInWithRedirect(auth, provider);
       return null;
@@ -146,12 +145,12 @@ export async function signInWithGoogleBrowser(): Promise<GoogleUserProfile | nul
   }
 }
 
-export function clearInMemoryAccessToken(): void {
-  setCachedToken(null);
-}
-
 export function getInMemoryAccessToken(): string | null {
   return cachedAccessToken;
+}
+
+export function clearInMemoryAccessToken(): void {
+  setCachedToken(null);
 }
 
 export async function signOutGoogle(): Promise<void> {
