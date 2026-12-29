@@ -62,7 +62,6 @@ interface AdminPanelProps {
   onNotify: (message: string) => void;
   onOpenFolder: (folderId: string) => void;
   onClearPlayback: () => void;
-  ownerEmail: string;
   onSignOut: () => Promise<void>;
 }
 
@@ -143,7 +142,6 @@ export function AdminPanel({
   onNotify,
   onOpenFolder,
   onClearPlayback,
-  ownerEmail,
   onSignOut,
 }: AdminPanelProps) {
   const folderInputRef = useRef<HTMLInputElement | null>(null);
@@ -466,7 +464,7 @@ export function AdminPanel({
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-white">Área do Administrador</h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            Conta autorizada: <span className="font-mono text-[#E4E4E7]">{ownerEmail}</span>. As músicas e capas originais ficam salvas no banco de dados deste navegador.
+            As músicas e capas originais ficam salvas no banco de dados deste navegador. Todas as contas conectadas podem ouvir as faixas.
           </p>
         </div>
 
@@ -972,7 +970,7 @@ export function AdminPanel({
             <div>
               <h2 className="text-base font-semibold text-white">Lista local de ouvintes</h2>
               <p className="text-xs text-[#A1A1AA] mt-0.5">
-                Registro local salvo neste navegador. Os ouvintes podem ouvir livremente; somente a conta {ownerEmail} pode enviar pastas.
+                Registro local salvo neste navegador. Todas as contas conectadas podem ouvir as músicas; somente o administrador pode enviar pastas.
               </p>
             </div>
 

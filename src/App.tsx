@@ -29,7 +29,6 @@ import {
 import {
   initGoogleAuth,
   mapGoogleAuthError,
-  OWNER_EMAIL,
   signInWithGoogleBrowser,
   signOutGoogle,
   type GoogleUserProfile,
@@ -242,9 +241,10 @@ function MscplayApp() {
         notify(`Conectado como ouvinte (${profile.email}).`);
       }
     } catch (err) {
+      console.error('[Mscplay Google Auth]', err);
       const msg = mapGoogleAuthError(err);
       setAuthError(msg);
-      notify(msg);
+      setAdminAuthOpen(true);
     } finally {
       setAuthLoading(false);
     }
@@ -853,8 +853,8 @@ function MscplayApp() {
                         {isAdmin
                           ? 'Envie sua primeira pasta de músicas. As capas originais embutidas serão carregadas automaticamente e salvas neste navegador.'
                           : googleUser
-                            ? `Você está conectado como ${googleUser.email}. Somente a conta ${OWNER_EMAIL} pode enviar pastas de músicas.`
-                            : `Entre com a conta Google autorizada (${OWNER_EMAIL}) para enviar pastas. As músicas ficam salvas no banco de dados deste navegador.`}
+                            ? 'Sua conta pode ouvir todas as músicas normalmente. Somente a conta administradora pode enviar pastas.'
+                            : 'Entre com o Google para ouvir todas as músicas adicionadas. Somente a conta administradora pode enviar pastas.'}
                       </p>
                       <div className="mt-6 flex justify-center">
                         {isAdmin ? (
@@ -1519,7 +1519,6 @@ function MscplayApp() {
                 onNotify={notify}
                 onOpenFolder={(folderId) => navigate({ type: 'folder', folderId })}
                 onClearPlayback={clearPlayback}
-                ownerEmail={googleUser?.email || OWNER_EMAIL}
                 onSignOut={handleGoogleSignOut}
               />
             )}
@@ -1616,7 +1615,7 @@ function MscplayApp() {
       {toast && (
         <div
           role="status"
-          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-[#1C1C22] border border-white/12 text-sm text-white shadow-2xl whitespace-nowrap"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] text-center px-5 py-2.5 rounded-2xl bg-[#1C1C22] border border-white/12 text-sm text-white shadow-2xl"
         >
           {toast}
         </div>

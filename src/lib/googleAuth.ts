@@ -99,18 +99,28 @@ export function mapGoogleAuthError(err: unknown): string {
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code: unknown }).code)
       : '';
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
   switch (code) {
     case 'auth/popup-closed-by-user':
       return 'Janela de login fechada antes de concluir.';
     case 'auth/cancelled-popup-request':
       return 'Outro pedido de login já está aberto.';
     case 'auth/popup-blocked':
-      return 'O navegador bloqueou a janela de login. Permita pop-ups e tente novamente.';
+      return 'O navegador bloqueou a janela de login. Permita pop-ups para este site e tente novamente.';
     case 'auth/unauthorized-domain':
-      return 'Este domínio ainda não está autorizado para login com o Google.';
+      return host
+        ? `O domínio "${host}" ainda não está autorizado no Firebase (projeto ${firebaseConfig.projectId}). Adicione-o em Authentication → Configurações → Domínios autorizados.`
+        : `Este domínio ainda não está autorizado no Firebase (projeto ${firebaseConfig.projectId}).`;
+    case 'auth/operation-not-allowed':
+      return 'O login com Google não está ativado neste projeto Firebase.';
     case 'auth/network-request-failed':
       return 'Falha de conexão ao entrar com o Google. Verifique sua internet.';
+    case 'auth/invalid-api-key':
+      return 'Chave de configuração inválida para login com o Google.';
     default:
-      return 'Não foi possível entrar com o Google agora. Tente novamente.';
+      return code
+        ? `Não foi possível entrar com o Google (${code}). Tente novamente.`
+        : 'Não foi possível entrar com o Google agora. Tente novamente.';
   }
 }

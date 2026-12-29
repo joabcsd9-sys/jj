@@ -1,9 +1,6 @@
 import { useState } from 'react';
 import { LogOut, ShieldAlert, ShieldCheck, X } from 'lucide-react';
-import {
-  OWNER_EMAIL,
-  type GoogleUserProfile,
-} from '../lib/googleAuth';
+import { type GoogleUserProfile } from '../lib/googleAuth';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface AdminAuthModalProps {
@@ -51,7 +48,7 @@ export function AdminAuthModal({
               <ShieldCheck className="w-5 h-5 text-[#E50914]" />
             )}
             <h2 className="text-lg font-semibold text-white">
-              {isWrongAccount ? 'Conta sem permissão' : 'Entrar com o Google'}
+              {isWrongAccount ? 'Modo ouvinte' : 'Entrar com o Google'}
             </h2>
           </div>
           <button
@@ -86,9 +83,8 @@ export function AdminAuthModal({
             </div>
 
             <p className="text-xs text-[#D4D4D8] leading-relaxed">
-              Você está conectado como ouvinte. Somente a conta proprietária (
-              <span className="font-mono text-white">{OWNER_EMAIL}</span>) pode enviar, editar ou
-              excluir pastas de músicas.
+              Sua conta pode ouvir todas as músicas disponíveis normalmente. Somente a conta
+              administradora pode enviar, editar ou excluir pastas.
             </p>
 
             {authError && (
@@ -118,10 +114,8 @@ export function AdminAuthModal({
         ) : (
           <div className="space-y-5">
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Conecte sua conta Google pelo navegador. Qualquer visitante pode ouvir as músicas
-              salvas localmente, mas apenas a conta{' '}
-              <span className="font-mono text-[#E4E4E7]">{OWNER_EMAIL}</span> pode enviar e
-              gerenciar arquivos.
+              Todas as contas Google conectadas podem ouvir as músicas adicionadas. Somente a conta
+              administradora pode enviar e gerenciar arquivos.
             </p>
 
             {authError && (
