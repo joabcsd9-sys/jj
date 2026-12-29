@@ -132,8 +132,8 @@ export function TrackTable({
                 className="flex items-center gap-3 min-w-0 text-left cursor-pointer focus-visible:outline-2 focus-visible:outline-[#E50914] rounded"
               >
                 <CoverArt
-                  coverUrl={track.coverUrl}
-                  fallbackCoverUrl={folder?.coverUrl}
+                  coverUrl={track.coverDataUrl || track.coverUrl}
+                  fallbackCoverUrl={folder?.coverDataUrl || folder?.coverUrl}
                   coverId={track.hasCover ? track.id : undefined}
                   fallbackCoverId={folder?.hasCover ? `folder:${folder.id}` : folder?.coverTrackId}
                   coverKey={folder?.coverKey}

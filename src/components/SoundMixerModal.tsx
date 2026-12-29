@@ -384,8 +384,8 @@ export function SoundMixerModal({
           <div className="flex items-center gap-3.5 min-w-0">
             {currentTrack ? (
               <CoverArt
-                coverUrl={currentTrack.coverUrl}
-                fallbackCoverUrl={currentFolder?.coverUrl}
+                coverUrl={currentTrack.coverDataUrl || currentTrack.coverUrl}
+                fallbackCoverUrl={currentFolder?.coverDataUrl || currentFolder?.coverUrl}
                 coverId={currentTrack.hasCover ? currentTrack.id : undefined}
                 fallbackCoverId={
                   currentFolder?.hasCover

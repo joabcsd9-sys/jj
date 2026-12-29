@@ -31,12 +31,21 @@ import {
   updateCloudFolder,
 } from './lib/cloudDb';
 import {
+  clearInMemoryAccessToken,
+  getInMemoryAccessToken,
   initGoogleAuth,
   mapGoogleAuthError,
   signInWithGoogleBrowser,
   signOutGoogle,
+  subscribeDriveToken,
   type GoogleUserProfile,
 } from './lib/googleAuth';
+import {
+  clearDriveAudioCache,
+  DriveAccessError,
+  DriveAuthError,
+  loadDriveAudioObjectUrl,
+} from './lib/googleDrive';
 import {
   createSafeId,
   formatTotalDuration,
@@ -68,12 +77,15 @@ const MAX_PLAYLIST_TRACKS = 100;
 function MscplayApp() {
   const [authReady, setAuthReady] = useState(false);
 
-  // Google Sign-In state
+  // Google Sign-In & Drive OAuth token state (strictly in memory)
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
+  const [driveToken, setDriveToken] = useState<string | null>(() => getInMemoryAccessToken());
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [adminAuthOpen, setAdminAuthOpen] = useState(false);
   const pendingAdminViewRef = useRef<NavView | null>(null);
+  const pendingDriveTrackRef = useRef<MusicTrack | null>(null);
+  const driveAbortRef = useRef<AbortController | null>(null);
   const isAdmin = Boolean(googleUser?.isOwner);
 
   // Cloud Firestore state (shared folders & tracks across all devices)
@@ -124,7 +136,11 @@ function MscplayApp() {
         setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
       }
     });
-    return unsubscribe;
+    const unsubToken = subscribeDriveToken((tok) => setDriveToken(tok));
+    return () => {
+      unsubscribe();
+      unsubToken();
+    };
   }, []);
 
   // Subscribe to shared cloud folders, tracks, and user playlists/likes when signed in
@@ -227,8 +243,9 @@ function MscplayApp() {
       if (existing) {
         existing.trackCount += 1;
         existing.tracks.push(track);
-        if (!existing.coverUrl && track.coverUrl) {
-          existing.coverUrl = track.coverUrl;
+        const trackCover = track.coverDataUrl || track.coverUrl;
+        if (!existing.coverUrl && trackCover) {
+          existing.coverUrl = trackCover;
           existing.coverTrackId = track.id;
         } else if (!existing.coverTrackId && track.hasCover) {
           existing.coverTrackId = track.id;
@@ -238,7 +255,7 @@ function MscplayApp() {
         map.set(key, {
           name: rawName,
           trackCount: 1,
-          coverUrl: track.coverUrl || folder?.coverUrl,
+          coverUrl: track.coverDataUrl || track.coverUrl || folder?.coverDataUrl || folder?.coverUrl,
           coverTrackId: track.hasCover ? track.id : folder?.coverTrackId,
           coverKey: folder?.coverKey,
           tracks: [track],
@@ -266,6 +283,9 @@ function MscplayApp() {
     setAuthError(null);
     try {
       const profile = await signInWithGoogleBrowser();
+      if (!profile) {
+        return;
+      }
       setGoogleUser(profile);
       if (profile.isOwner) {
         const next = pendingAdminViewRef.current;
@@ -280,7 +300,19 @@ function MscplayApp() {
         notify(`Conectado como ouvinte (${profile.email}).`);
       }
     } catch (err) {
-      console.error('[Mscplay Google Auth]', err);
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/cancelled-popup-request'
+      ) {
+        console.warn('[Mscplay Google Auth]', code);
+      } else {
+        console.error('[Mscplay Google Auth]', err);
+      }
       const msg = mapGoogleAuthError(err);
       setAuthError(msg);
       setAdminAuthOpen(true);
@@ -290,6 +322,9 @@ function MscplayApp() {
   }, [notify]);
 
   const clearPlayback = useCallback(() => {
+    driveAbortRef.current?.abort();
+    driveAbortRef.current = null;
+    pendingDriveTrackRef.current = null;
     setStreamUrl(null);
     setCurrentTrack(null);
     setQueue([]);
@@ -298,8 +333,9 @@ function MscplayApp() {
   }, []);
 
   const handleGoogleSignOut = useCallback(async () => {
-    await signOutGoogle();
     clearPlayback();
+    clearDriveAudioCache();
+    await signOutGoogle();
     setGoogleUser(null);
     pendingAdminViewRef.current = null;
     setAuthError(null);
@@ -308,21 +344,92 @@ function MscplayApp() {
     notify('Você saiu da sua conta Google.');
   }, [clearPlayback, notify]);
 
-  const loadLocalAudioForTrack = useCallback(async (track: MusicTrack) => {
-    setLoadingStream(true);
-    setStreamError(null);
-    try {
-      if (!track.audioUrl || !track.audioUrl.startsWith('https://')) {
-        throw new Error('Link de áudio indisponível para esta faixa.');
+  const loadLocalAudioForTrack = useCallback(
+    async (track: MusicTrack, tokenOverride?: string | null) => {
+      driveAbortRef.current?.abort();
+      setLoadingStream(true);
+      setStreamError(null);
+
+      try {
+        if (track.driveFileId) {
+          const token = tokenOverride ?? getInMemoryAccessToken();
+          if (!token) {
+            pendingDriveTrackRef.current = track;
+            setIsPlaying(false);
+            setStreamError('Conecte o Google Drive para reproduzir esta música.');
+            setAuthError('Confirme o acesso de leitura ao Google Drive para ouvir as faixas.');
+            setAdminAuthOpen(true);
+            return;
+          }
+
+          const controller = new AbortController();
+          driveAbortRef.current = controller;
+          const objectUrl = await loadDriveAudioObjectUrl(
+            token,
+            track.driveFileId,
+            controller.signal
+          );
+          if (controller.signal.aborted) return;
+          pendingDriveTrackRef.current = null;
+          setStreamUrl(objectUrl);
+          return;
+        }
+
+        if (!track.audioUrl || !track.audioUrl.startsWith('https://')) {
+          throw new Error('Link de áudio indisponível para esta faixa.');
+        }
+        setStreamUrl(track.audioUrl);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (err instanceof DriveAuthError) {
+          clearInMemoryAccessToken();
+          pendingDriveTrackRef.current = track;
+          setStreamError('Sua conexão com o Google Drive expirou. Reconecte para ouvir.');
+          setAuthError('Sua conexão com o Google Drive expirou. Clique abaixo para reconectar.');
+          setAdminAuthOpen(true);
+          setIsPlaying(false);
+          return;
+        }
+        if (err instanceof DriveAccessError) {
+          setStreamError(err.message);
+          setIsPlaying(false);
+          return;
+        }
+        setStreamError(err instanceof Error ? err.message : 'Erro ao carregar áudio.');
+        setIsPlaying(false);
+      } finally {
+        setLoadingStream(false);
       }
-      setStreamUrl(track.audioUrl);
+    },
+    []
+  );
+
+  const handleReconnectDrive = useCallback(async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const profile = await signInWithGoogleBrowser();
+      if (!profile) return;
+      setGoogleUser(profile);
+      const freshToken = getInMemoryAccessToken();
+      if (freshToken) {
+        setAdminAuthOpen(false);
+        notify('Google Drive conectado.');
+        const waiting = pendingDriveTrackRef.current;
+        if (waiting) {
+          pendingDriveTrackRef.current = null;
+          setIsPlaying(true);
+          void loadLocalAudioForTrack(waiting, freshToken);
+        }
+      }
     } catch (err) {
-      setStreamError(err instanceof Error ? err.message : 'Erro ao carregar áudio.');
-      setIsPlaying(false);
+      const msg = mapGoogleAuthError(err);
+      setAuthError(msg);
+      notify(msg);
     } finally {
-      setLoadingStream(false);
+      setAuthLoading(false);
     }
-  }, []);
+  }, [loadLocalAudioForTrack, notify]);
 
   const handlePlayTrack = useCallback(
     (track: MusicTrack, contextTracks: MusicTrack[]) => {
@@ -529,7 +636,7 @@ function MscplayApp() {
           <div className="space-y-2">
             <h1 className="text-xl font-semibold text-white">Ouça suas músicas em qualquer lugar</h1>
             <p className="text-sm text-[#A1A1AA] leading-relaxed">
-              Entre com sua conta Google para acessar todas as pastas enviadas, criar suas playlists e ouvir de qualquer dispositivo.
+              Entre com sua conta Google para conectar ao Google Drive, acessar as pastas compartilhadas e salvar suas playlists em qualquer dispositivo.
             </p>
           </div>
           {authError && (
@@ -707,7 +814,7 @@ function MscplayApp() {
                 }`}
               >
                 <CoverArt
-                  coverUrl={folder.coverUrl}
+                  coverUrl={folder.coverDataUrl || folder.coverUrl}
                   coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                   fallbackCoverId={folder.coverTrackId}
                   coverKey={folder.coverKey}
@@ -737,7 +844,7 @@ function MscplayApp() {
                 }`}
               >
                 <CoverArt
-                  coverUrl={firstTrack?.coverUrl}
+                  coverUrl={firstTrack?.coverDataUrl || firstTrack?.coverUrl}
                   coverId={firstTrack?.id}
                   coverKey={pl.coverKey}
                   alt={pl.name}
@@ -950,7 +1057,7 @@ function MscplayApp() {
                             className="group relative flex items-center gap-4 bg-[#16161B] hover:bg-[#222229] rounded-md overflow-hidden transition-colors cursor-pointer pr-4"
                           >
                             <CoverArt
-                              coverUrl={folder.coverUrl}
+                              coverUrl={folder.coverDataUrl || folder.coverUrl}
                               coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                               fallbackCoverId={folder.coverTrackId}
                               coverKey={folder.coverKey}
@@ -1003,7 +1110,7 @@ function MscplayApp() {
                           >
                             <div className="relative mb-3">
                               <CoverArt
-                                coverUrl={folder.coverUrl}
+                                coverUrl={folder.coverDataUrl || folder.coverUrl}
                                 coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                                 fallbackCoverId={folder.coverTrackId}
                                 coverKey={folder.coverKey}
@@ -1236,7 +1343,7 @@ function MscplayApp() {
                         className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
                       >
                         <CoverArt
-                          coverUrl={folder.coverUrl}
+                          coverUrl={folder.coverDataUrl || folder.coverUrl}
                           coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                           fallbackCoverId={folder.coverTrackId}
                           coverKey={folder.coverKey}
@@ -1264,7 +1371,7 @@ function MscplayApp() {
                           className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
                         >
                           <CoverArt
-                            coverUrl={firstCover?.coverUrl}
+                            coverUrl={firstCover?.coverDataUrl || firstCover?.coverUrl}
                             coverId={firstCover?.id}
                             coverKey={pl.coverKey}
                             alt={pl.name}
@@ -1361,7 +1468,7 @@ function MscplayApp() {
                   }}
                 >
                   <CoverArt
-                    coverUrl={activeFolder.coverUrl}
+                    coverUrl={activeFolder.coverDataUrl || activeFolder.coverUrl}
                     coverId={
                       activeFolder.hasCover
                         ? `folder:${activeFolder.id}`
@@ -1503,7 +1610,10 @@ function MscplayApp() {
                   }}
                 >
                   <CoverArt
-                    coverUrl={activePlaylistTracks.find((t) => t.coverUrl)?.coverUrl}
+                    coverUrl={
+                      activePlaylistTracks.find((t) => t.coverDataUrl || t.coverUrl)?.coverDataUrl ||
+                      activePlaylistTracks.find((t) => t.coverDataUrl || t.coverUrl)?.coverUrl
+                    }
                     coverId={
                       activePlaylistTracks.find((t) => t.hasCover)?.id
                     }
@@ -1584,6 +1694,9 @@ function MscplayApp() {
               <AdminPanel
                 tab={view.tab}
                 onTabChange={(nextTab) => setView({ type: 'admin', tab: nextTab })}
+                driveToken={driveToken}
+                onReconnectDrive={handleReconnectDrive}
+                onDriveTokenExpired={clearInMemoryAccessToken}
                 folders={folders}
                 tracks={tracks}
                 members={members}
@@ -1649,7 +1762,7 @@ function MscplayApp() {
           setAuthError(null);
           pendingAdminViewRef.current = null;
         }}
-        onSignIn={handleGoogleSignIn}
+        onSignIn={googleUser ? handleReconnectDrive : handleGoogleSignIn}
         onSignOut={handleGoogleSignOut}
       />
       <PlaylistModal

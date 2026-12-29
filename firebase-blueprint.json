@@ -2,7 +2,7 @@
   "entities": {
     "MusicFolder": {
       "title": "MusicFolder",
-      "description": "Shared music folder uploaded by the administrator and readable by all signed-in accounts.",
+      "description": "Shared music folder linked to Google Drive or cloud storage and readable by all signed-in accounts.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -10,8 +10,10 @@
         "description": { "type": "string", "maxLength": 300 },
         "coverKey": { "type": "string", "enum": ["vinyl", "acoustic", "night", "synth", "liked"] },
         "coverUrl": { "type": "string", "maxLength": 1200 },
+        "coverDataUrl": { "type": "string", "maxLength": 120000 },
         "coverPath": { "type": "string", "maxLength": 240 },
         "coverTrackId": { "type": "string", "maxLength": 80 },
+        "driveFolderId": { "type": "string", "maxLength": 120 },
         "trackCount": { "type": "number" },
         "totalDuration": { "type": "number" },
         "visibility": { "type": "string", "enum": ["shared"] },
@@ -23,7 +25,7 @@
     },
     "MusicTrack": {
       "title": "MusicTrack",
-      "description": "Shared audio track metadata pointing to cloud-hosted audio and optional original embedded cover.",
+      "description": "Shared audio track metadata referencing Google Drive audio files (or legacy cloud URLs) and optional lightweight cover art.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -37,16 +39,19 @@
         "duration": { "type": "number" },
         "trackNumber": { "type": "number" },
         "relativePath": { "type": "string", "maxLength": 300 },
-        "audioUrl": { "type": "string", "minLength": 1, "maxLength": 1200 },
-        "audioPath": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "source": { "type": "string", "enum": ["drive", "cloud"] },
+        "driveFileId": { "type": "string", "maxLength": 120 },
+        "audioUrl": { "type": "string", "maxLength": 1200 },
+        "audioPath": { "type": "string", "maxLength": 240 },
         "coverUrl": { "type": "string", "maxLength": 1200 },
+        "coverDataUrl": { "type": "string", "maxLength": 120000 },
         "coverPath": { "type": "string", "maxLength": 240 },
         "hasCover": { "type": "boolean" },
         "visibility": { "type": "string", "enum": ["shared"] },
         "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "number" }
       },
-      "required": ["id", "folderId", "title", "artist", "album", "fileName", "mimeType", "fileSize", "duration", "trackNumber", "relativePath", "audioUrl", "audioPath", "hasCover", "visibility", "uploadedByUid", "createdAt"]
+      "required": ["id", "folderId", "title", "artist", "album", "fileName", "mimeType", "fileSize", "duration", "trackNumber", "relativePath", "hasCover", "visibility", "uploadedByUid", "createdAt"]
     },
     "Playlist": {
       "title": "Playlist",

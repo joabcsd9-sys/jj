@@ -37,14 +37,24 @@ service cloud.firestore {
       return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
     }
 
+    function isValidOptionalDataImageUrl(data, field) {
+      return !(field in data)
+        || data[field] == ''
+        || (
+          data[field] is string
+          && data[field].size() <= 120000
+          && data[field].matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
     function isValidFolder(data, folderId) {
       return data.keys().hasAll([
         'id', 'name', 'description', 'coverKey', 'trackCount',
         'totalDuration', 'visibility', 'createdByUid', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'id', 'name', 'description', 'coverKey', 'coverUrl', 'coverPath',
-        'coverTrackId', 'trackCount', 'totalDuration', 'visibility',
+        'id', 'name', 'description', 'coverKey', 'coverUrl', 'coverDataUrl', 'coverPath',
+        'coverTrackId', 'driveFolderId', 'trackCount', 'totalDuration', 'visibility',
         'createdByUid', 'createdAt', 'updatedAt'
       ])
       && data.id == folderId
@@ -53,8 +63,10 @@ service cloud.firestore {
       && data.description is string && data.description.size() <= 300
       && isValidCoverKey(data.coverKey)
       && isValidOptionalUrl(data, 'coverUrl')
+      && isValidOptionalDataImageUrl(data, 'coverDataUrl')
       && isValidOptionalString(data, 'coverPath', 240)
       && isValidOptionalString(data, 'coverTrackId', 80)
+      && isValidOptionalString(data, 'driveFolderId', 120)
       && data.trackCount is number && data.trackCount >= 0 && data.trackCount <= 50000
       && data.totalDuration is number && data.totalDuration >= 0 && data.totalDuration <= 100000000
       && data.visibility == 'shared'
@@ -63,17 +75,36 @@ service cloud.firestore {
       && data.updatedAt is number && data.updatedAt >= 0;
     }
 
+    function hasValidTrackSource(data) {
+      return (
+        'driveFileId' in data
+        && data.driveFileId is string
+        && data.driveFileId.size() >= 1
+        && data.driveFileId.size() <= 120
+        && data.driveFileId.matches('^[a-zA-Z0-9_\\-]+$')
+        && (!('source' in data) || data.source == 'drive')
+      ) || (
+        'audioUrl' in data
+        && isValidHttpsUrl(data.audioUrl)
+        && 'audioPath' in data
+        && data.audioPath is string
+        && data.audioPath.size() >= 1
+        && data.audioPath.size() <= 240
+        && (!('source' in data) || data.source == 'cloud')
+      );
+    }
+
     function isValidTrack(data, trackId) {
       return data.keys().hasAll([
         'id', 'folderId', 'title', 'artist', 'album', 'fileName', 'mimeType',
-        'fileSize', 'duration', 'trackNumber', 'relativePath', 'audioUrl',
-        'audioPath', 'hasCover', 'visibility', 'uploadedByUid', 'createdAt'
+        'fileSize', 'duration', 'trackNumber', 'relativePath',
+        'hasCover', 'visibility', 'uploadedByUid', 'createdAt'
       ])
       && data.keys().hasOnly([
         'id', 'folderId', 'title', 'artist', 'album', 'fileName', 'mimeType',
-        'fileSize', 'duration', 'trackNumber', 'relativePath', 'audioUrl',
-        'audioPath', 'coverUrl', 'coverPath', 'hasCover', 'visibility',
-        'uploadedByUid', 'createdAt'
+        'fileSize', 'duration', 'trackNumber', 'relativePath', 'source', 'driveFileId',
+        'audioUrl', 'audioPath', 'coverUrl', 'coverDataUrl', 'coverPath',
+        'hasCover', 'visibility', 'uploadedByUid', 'createdAt'
       ])
       && data.id == trackId
       && isValidId(data.id)
@@ -87,9 +118,11 @@ service cloud.firestore {
       && data.duration is number && data.duration >= 0 && data.duration <= 86400
       && data.trackNumber is number && data.trackNumber >= 0 && data.trackNumber <= 50000
       && data.relativePath is string && data.relativePath.size() <= 300
-      && isValidHttpsUrl(data.audioUrl)
-      && data.audioPath is string && data.audioPath.size() >= 1 && data.audioPath.size() <= 240
+      && hasValidTrackSource(data)
+      && isValidOptionalUrl(data, 'audioUrl')
+      && isValidOptionalString(data, 'audioPath', 240)
       && isValidOptionalUrl(data, 'coverUrl')
+      && isValidOptionalDataImageUrl(data, 'coverDataUrl')
       && isValidOptionalString(data, 'coverPath', 240)
       && data.hasCover is bool
       && data.visibility == 'shared'
@@ -155,8 +188,8 @@ service cloud.firestore {
         && request.resource.data.id == resource.data.id
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'description', 'coverKey', 'coverUrl', 'coverPath',
-          'coverTrackId', 'trackCount', 'totalDuration', 'updatedAt'
+          'name', 'description', 'coverKey', 'coverUrl', 'coverDataUrl', 'coverPath',
+          'coverTrackId', 'driveFolderId', 'trackCount', 'totalDuration', 'updatedAt'
         ]);
       allow delete: if isAdmin() && isValidId(folderId);
     }
@@ -177,7 +210,7 @@ service cloud.firestore {
         && request.resource.data.id == resource.data.id
         && request.resource.data.createdAt == resource.data.createdAt
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'title', 'artist', 'album', 'trackNumber', 'coverUrl', 'coverPath', 'hasCover'
+          'title', 'artist', 'album', 'trackNumber', 'coverUrl', 'coverDataUrl', 'coverPath', 'hasCover'
         ]);
       allow delete: if isAdmin() && isValidId(trackId);
     }

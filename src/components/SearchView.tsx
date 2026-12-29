@@ -337,7 +337,7 @@ export function SearchView({
                     style={{ backgroundColor: getCoverTint(folder.coverKey) }}
                   >
                     <CoverArt
-                      coverUrl={folder.coverUrl}
+                      coverUrl={folder.coverDataUrl || folder.coverUrl}
                       coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                       fallbackCoverId={folder.coverTrackId}
                       coverKey={folder.coverKey}
@@ -418,7 +418,7 @@ export function SearchView({
                     className="p-3 rounded-lg bg-[#131317] hover:bg-[#1C1C22] text-left cursor-pointer transition-colors"
                   >
                     <CoverArt
-                      coverUrl={folder.coverUrl}
+                      coverUrl={folder.coverDataUrl || folder.coverUrl}
                       coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                       fallbackCoverId={folder.coverTrackId}
                       coverKey={folder.coverKey}

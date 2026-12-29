@@ -515,6 +515,76 @@ function parseFromFilename(fileName: string): { title: string; artist: string; t
   return { title: rest || base || fileName, artist: 'Artista desconhecido', trackNumber };
 }
 
+export async function extractAudioHeaderTags(file: File): Promise<{
+  title: string;
+  artist: string;
+  album: string;
+  trackNumber: number;
+  coverBlob?: Blob;
+}> {
+  const fromName = parseFromFilename(file.name);
+  const lower = file.name.toLowerCase();
+  const tags = lower.endsWith('.flac')
+    ? await readFlacMetadata(file)
+    : lower.endsWith('.m4a') || lower.endsWith('.mp4')
+      ? await readMp4Metadata(file)
+      : await readId3v2Tags(file);
+
+  return {
+    title: (tags.title || fromName.title).slice(0, 180),
+    artist: (tags.artist || fromName.artist).slice(0, 140),
+    album: (tags.album || '').slice(0, 140),
+    trackNumber: tags.trackNumber || fromName.trackNumber || 0,
+    coverBlob: tags.coverBlob,
+  };
+}
+
+/**
+ * Compresses an original album cover or user-selected image into a compact
+ * JPEG data URL (typically 8–22 KB) so Firestore can store lightweight covers
+ * without requiring Firebase Storage.
+ */
+export async function blobToCompactDataUrl(
+  blob: Blob,
+  maxSize = 220,
+  quality = 0.72
+): Promise<string | null> {
+  if (!blob || blob.size === 0) return null;
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Falha ao ler imagem da capa.'));
+      el.src = objectUrl;
+    });
+
+    const scale = Math.min(1, maxSize / Math.max(img.width || 1, img.height || 1));
+    const width = Math.max(1, Math.round((img.width || maxSize) * scale));
+    const height = Math.max(1, Math.round((img.height || maxSize) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#0A0A0C';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    const dataUrl = canvas.toDataURL('image/jpeg', quality);
+    if (dataUrl.length <= 115000) return dataUrl;
+
+    // Retry smaller if an image is unusually dense
+    const small = canvas.toDataURL('image/jpeg', 0.52);
+    return small.length <= 115000 ? small : null;
+  } catch {
+    return null;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export async function extractAudioMetadata(
   file: File,
   fallbackFolderName: string,

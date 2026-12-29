@@ -15,8 +15,13 @@ interface CoverArtProps {
   imgClassName?: string;
 }
 
+const SAFE_DATA_IMAGE_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
 function isSafeRemoteUrl(raw?: string): string | null {
   if (!raw) return null;
+  if (raw.startsWith('data:')) {
+    return raw.length <= 120000 && SAFE_DATA_IMAGE_RE.test(raw) ? raw : null;
+  }
   try {
     const parsed = new URL(raw);
     return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;

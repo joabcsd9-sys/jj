@@ -83,8 +83,8 @@ export function AdminAuthModal({
             </div>
 
             <p className="text-xs text-[#D4D4D8] leading-relaxed">
-              Sua conta pode ouvir todas as músicas disponíveis normalmente. Somente a conta
-              administradora pode enviar, editar ou excluir pastas.
+              Sua conta pode ouvir todas as músicas compartilhadas do Google Drive. Somente a conta
+              administradora pode vincular ou remover pastas.
             </p>
 
             {authError && (
@@ -97,7 +97,7 @@ export function AdminAuthModal({
               <GoogleSignInButton
                 onClick={() => void onSignIn()}
                 loading={authLoading}
-                label="Trocar conta Google"
+                label="Conectar Google Drive / Trocar conta"
                 fullWidth
               />
               <button
@@ -114,8 +114,8 @@ export function AdminAuthModal({
         ) : (
           <div className="space-y-5">
             <p className="text-xs text-[#A1A1AA] leading-relaxed">
-              Todas as contas Google conectadas podem ouvir as músicas adicionadas. Somente a conta
-              administradora pode enviar e gerenciar arquivos.
+              As músicas ficam no Google Drive e o Firebase guarda apenas login e dados leves.
+              Conecte sua conta Google para ouvir em qualquer dispositivo.
             </p>
 
             {authError && (

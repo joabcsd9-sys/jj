@@ -209,8 +209,10 @@ export async function createCloudFolder(folder: Omit<MusicFolder, 'visibility' |
     description: truncate(folder.description, 300),
     coverKey: folder.coverKey,
     ...(folder.coverUrl ? { coverUrl: truncate(folder.coverUrl, 1200) } : {}),
+    ...(folder.coverDataUrl ? { coverDataUrl: folder.coverDataUrl } : {}),
     ...(folder.coverPath ? { coverPath: truncate(folder.coverPath, 240) } : {}),
     ...(folder.coverTrackId ? { coverTrackId: truncate(folder.coverTrackId, 80) } : {}),
+    ...(folder.driveFolderId ? { driveFolderId: truncate(folder.driveFolderId, 120) } : {}),
     trackCount: Math.max(0, Math.round(folder.trackCount)),
     totalDuration: Math.max(0, folder.totalDuration),
     visibility: 'shared',
@@ -229,7 +231,21 @@ export async function createCloudFolder(folder: Omit<MusicFolder, 'visibility' |
 
 export async function updateCloudFolder(
   folderId: string,
-  patch: Partial<Pick<MusicFolder, 'name' | 'description' | 'coverKey' | 'coverUrl' | 'coverPath' | 'coverTrackId' | 'trackCount' | 'totalDuration'>>
+  patch: Partial<
+    Pick<
+      MusicFolder,
+      | 'name'
+      | 'description'
+      | 'coverKey'
+      | 'coverUrl'
+      | 'coverDataUrl'
+      | 'coverPath'
+      | 'coverTrackId'
+      | 'driveFolderId'
+      | 'trackCount'
+      | 'totalDuration'
+    >
+  >
 ): Promise<void> {
   const path = `folders/${folderId}`;
   const clean: Record<string, unknown> = { updatedAt: Date.now() };
@@ -237,14 +253,69 @@ export async function updateCloudFolder(
   if (patch.description !== undefined) clean.description = truncate(patch.description, 300);
   if (patch.coverKey !== undefined) clean.coverKey = patch.coverKey;
   if (patch.coverUrl !== undefined) clean.coverUrl = truncate(patch.coverUrl, 1200);
+  if (patch.coverDataUrl !== undefined) clean.coverDataUrl = patch.coverDataUrl;
   if (patch.coverPath !== undefined) clean.coverPath = truncate(patch.coverPath, 240);
   if (patch.coverTrackId !== undefined) clean.coverTrackId = truncate(patch.coverTrackId, 80);
+  if (patch.driveFolderId !== undefined) clean.driveFolderId = truncate(patch.driveFolderId, 120);
   if (patch.trackCount !== undefined) clean.trackCount = Math.max(0, Math.round(patch.trackCount));
   if (patch.totalDuration !== undefined) clean.totalDuration = Math.max(0, patch.totalDuration);
   try {
     await updateDoc(doc(db, 'folders', folderId), clean);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function createDriveTrack(params: {
+  trackId: string;
+  folderId: string;
+  driveFileId: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  title: string;
+  artist: string;
+  album: string;
+  duration?: number;
+  trackNumber: number;
+  relativePath: string;
+  coverDataUrl?: string | null;
+}): Promise<MusicTrack> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) throw new Error('Faça login como administrador para adicionar músicas.');
+
+  const safeCover =
+    params.coverDataUrl && params.coverDataUrl.length <= 120000
+      ? params.coverDataUrl
+      : '';
+
+  const track: MusicTrack = {
+    id: params.trackId,
+    folderId: params.folderId,
+    title: truncate(params.title || params.fileName, 180),
+    artist: truncate(params.artist || 'Artista desconhecido', 140),
+    album: truncate(params.album, 140),
+    fileName: truncate(params.fileName, 240),
+    mimeType: truncate(params.mimeType || 'audio/mpeg', 80),
+    fileSize: Math.max(0, params.fileSize || 0),
+    duration: Math.max(0, Number.isFinite(params.duration) ? Number(params.duration) : 0),
+    trackNumber: Math.max(0, Math.round(params.trackNumber || 0)),
+    relativePath: truncate(params.relativePath, 300),
+    source: 'drive',
+    driveFileId: truncate(params.driveFileId, 120),
+    ...(safeCover ? { coverDataUrl: safeCover } : {}),
+    hasCover: Boolean(safeCover),
+    visibility: 'shared',
+    uploadedByUid: uid,
+    createdAt: Date.now(),
+  };
+
+  const path = `tracks/${track.id}`;
+  try {
+    await setDoc(doc(db, 'tracks', track.id), track);
+    return track;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
 
@@ -351,7 +422,8 @@ export async function incrementFolderStats(
   addedCount: number,
   addedDuration: number,
   coverUrl?: string,
-  coverTrackId?: string
+  coverTrackId?: string,
+  coverDataUrl?: string
 ): Promise<void> {
   const path = `folders/${folderId}`;
   const patch: Record<string, unknown> = {
@@ -360,6 +432,7 @@ export async function incrementFolderStats(
     updatedAt: Date.now(),
   };
   if (coverUrl) patch.coverUrl = truncate(coverUrl, 1200);
+  if (coverDataUrl && coverDataUrl.length <= 120000) patch.coverDataUrl = coverDataUrl;
   if (coverTrackId) patch.coverTrackId = truncate(coverTrackId, 80);
   try {
     await updateDoc(doc(db, 'folders', folderId), patch);

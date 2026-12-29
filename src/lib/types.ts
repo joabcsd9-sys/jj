@@ -20,8 +20,10 @@ export interface MusicFolder {
   coverKey: CoverKey;
   hasCover?: boolean;
   coverUrl?: string;
+  coverDataUrl?: string;
   coverPath?: string;
   coverTrackId?: string;
+  driveFolderId?: string;
   trackCount: number;
   totalDuration: number;
   visibility?: 'shared';
@@ -42,9 +44,12 @@ export interface MusicTrack {
   duration: number;
   trackNumber: number;
   relativePath: string;
+  source?: 'drive' | 'cloud';
+  driveFileId?: string;
   audioUrl?: string;
   audioPath?: string;
   coverUrl?: string;
+  coverDataUrl?: string;
   coverPath?: string;
   hasCover?: boolean;
   visibility?: 'shared';

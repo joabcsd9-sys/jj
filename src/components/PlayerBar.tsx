@@ -396,8 +396,8 @@ export function PlayerBar({
         {currentTrack ? (
           <>
             <CoverArt
-              coverUrl={currentTrack.coverUrl}
-              fallbackCoverUrl={currentFolder?.coverUrl}
+              coverUrl={currentTrack.coverDataUrl || currentTrack.coverUrl}
+              fallbackCoverUrl={currentFolder?.coverDataUrl || currentFolder?.coverUrl}
               coverId={currentTrack.hasCover ? currentTrack.id : undefined}
               fallbackCoverId={
                 currentFolder?.hasCover
