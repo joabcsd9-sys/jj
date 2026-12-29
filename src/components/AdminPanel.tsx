@@ -127,6 +127,17 @@ export function AdminPanel({
       return;
     }
     const cleanFolder = driveFolderName.trim() || TARGET_DRIVE_FOLDER_NAME;
+    const isUnchanged =
+      cleanFolder === activeFolderName &&
+      contactName.trim() === settings.contactName.trim() &&
+      contactWhatsapp.replace(/[^0-9+\-()\s]/g, '').trim() === settings.contactWhatsapp.trim() &&
+      contactInstagram.trim() === settings.contactInstagram.trim() &&
+      trimmedLink === settings.contactLink.trim() &&
+      missingFolderMessage.trim() === settings.missingFolderMessage.trim();
+    if (isUnchanged) {
+      onNotify('Nenhuma alteração para salvar.');
+      return;
+    }
 
     setSavingSettings(true);
     try {

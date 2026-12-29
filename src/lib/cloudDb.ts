@@ -61,6 +61,16 @@ export const ACCESS_LIST_PAGE_SIZE = 25;
 export const FOLDERS_PAGE_SIZE = 50;
 export const TRACKS_PAGE_SIZE = 100;
 
+function clampPageSize(pageSize: number, maxSize: number): number {
+  if (!Number.isFinite(pageSize)) return Math.min(25, maxSize);
+  return Math.max(1, Math.min(Math.round(pageSize), maxSize));
+}
+
+function roundDuration(seconds: unknown): number {
+  const numeric = typeof seconds === 'number' && Number.isFinite(seconds) ? seconds : 0;
+  return Math.round(Math.max(0, numeric) * 100) / 100;
+}
+
 function toMillis(value: unknown, fallback = 0): number {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (value instanceof Timestamp) return value.toMillis();
@@ -163,17 +173,18 @@ export async function fetchFoldersPage(
   pageSize = FOLDERS_PAGE_SIZE,
   cursor: FirestoreCursor = null
 ): Promise<PageResult<MusicFolder>> {
+  const safeSize = clampPageSize(pageSize, FOLDERS_PAGE_SIZE);
   const path = 'folders';
   const baseConstraints = [
     where('visibility', '==', 'shared'),
     orderBy('updatedAt', 'desc'),
     ...(cursor ? [startAfter(cursor)] : []),
-    limit(pageSize + 1),
+    limit(safeSize + 1),
   ];
   try {
     const snap = await getDocs(query(collection(db, path), ...baseConstraints));
-    const hasMore = snap.docs.length > pageSize;
-    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const hasMore = snap.docs.length > safeSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, safeSize) : snap.docs;
     return {
       items: pageDocs.map((d) => mapFolderDoc(d.data())),
       lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
@@ -188,17 +199,18 @@ export async function fetchTracksPage(
   pageSize = TRACKS_PAGE_SIZE,
   cursor: FirestoreCursor = null
 ): Promise<PageResult<MusicTrack>> {
+  const safeSize = clampPageSize(pageSize, TRACKS_PAGE_SIZE);
   const path = 'tracks';
   const baseConstraints = [
     where('visibility', '==', 'shared'),
     orderBy('createdAt', 'desc'),
     ...(cursor ? [startAfter(cursor)] : []),
-    limit(pageSize + 1),
+    limit(safeSize + 1),
   ];
   try {
     const snap = await getDocs(query(collection(db, path), ...baseConstraints));
-    const hasMore = snap.docs.length > pageSize;
-    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const hasMore = snap.docs.length > safeSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, safeSize) : snap.docs;
     return {
       items: pageDocs.map((d) => mapTrackDoc(d.data())),
       lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
@@ -222,17 +234,18 @@ export function subscribeUserPlaylists(
   onData: (playlists: Playlist[], meta: { lastCursor: FirestoreCursor; hasMore: boolean }) => void,
   pageSize = PLAYLISTS_PAGE_SIZE
 ): () => void {
+  const safeSize = clampPageSize(pageSize, PLAYLISTS_PAGE_SIZE);
   const path = `users/${uid}/playlists`;
   const q = query(
     collection(db, path),
     orderBy('updatedAt', 'desc'),
-    limit(pageSize + 1)
+    limit(safeSize + 1)
   );
   return onSnapshot(
     q,
     (snap) => {
-      const hasMore = snap.docs.length > pageSize;
-      const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+      const hasMore = snap.docs.length > safeSize;
+      const pageDocs = hasMore ? snap.docs.slice(0, safeSize) : snap.docs;
       onData(
         pageDocs.map((d) => mapPlaylistDoc(d.data())),
         {
@@ -255,17 +268,18 @@ export async function fetchUserPlaylistsPage(
   cursor: FirestoreCursor,
   pageSize = PLAYLISTS_PAGE_SIZE
 ): Promise<PageResult<Playlist>> {
+  const safeSize = clampPageSize(pageSize, PLAYLISTS_PAGE_SIZE);
   const path = `users/${uid}/playlists`;
   try {
     const q = query(
       collection(db, path),
       orderBy('updatedAt', 'desc'),
       ...(cursor ? [startAfter(cursor)] : []),
-      limit(pageSize + 1)
+      limit(safeSize + 1)
     );
     const snap = await getDocs(q);
-    const hasMore = snap.docs.length > pageSize;
-    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const hasMore = snap.docs.length > safeSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, safeSize) : snap.docs;
     return {
       items: pageDocs.map((d) => mapPlaylistDoc(d.data())),
       lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
@@ -285,17 +299,18 @@ export async function fetchUserLikesPage(
   cursor: FirestoreCursor = null,
   pageSize = LIKES_PAGE_SIZE
 ): Promise<PageResult<string>> {
+  const safeSize = clampPageSize(pageSize, LIKES_PAGE_SIZE);
   const path = `users/${uid}/likes`;
   try {
     const q = query(
       collection(db, path),
       orderBy('createdAt', 'desc'),
       ...(cursor ? [startAfter(cursor)] : []),
-      limit(pageSize + 1)
+      limit(safeSize + 1)
     );
     const snap = await getDocs(q);
-    const hasMore = snap.docs.length > pageSize;
-    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const hasMore = snap.docs.length > safeSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, safeSize) : snap.docs;
     return {
       items: pageDocs.map((d) => d.id),
       lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
@@ -315,6 +330,7 @@ export async function fetchAccessListPage(
   pageSize = ACCESS_LIST_PAGE_SIZE,
   statusFilter?: AccessStatus
 ): Promise<PageResult<LocalMember>> {
+  const safeSize = clampPageSize(pageSize, 100);
   const path = 'accessList';
   try {
     const q = query(
@@ -322,11 +338,11 @@ export async function fetchAccessListPage(
       ...(statusFilter ? [where('status', '==', statusFilter)] : []),
       orderBy('updatedAt', 'desc'),
       ...(cursor ? [startAfter(cursor)] : []),
-      limit(pageSize + 1)
+      limit(safeSize + 1)
     );
     const snap = await getDocs(q);
-    const hasMore = snap.docs.length > pageSize;
-    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    const hasMore = snap.docs.length > safeSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, safeSize) : snap.docs;
     return {
       items: pageDocs.map((d) => mapMemberDoc(d.data())),
       lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
@@ -430,7 +446,8 @@ export async function updateCloudFolder(
   if (patch.coverTrackId !== undefined) clean.coverTrackId = truncate(patch.coverTrackId, 128);
   if (patch.driveFolderId !== undefined) clean.driveFolderId = truncate(patch.driveFolderId, 120);
   if (patch.trackCount !== undefined) clean.trackCount = Math.max(0, Math.round(patch.trackCount));
-  if (patch.totalDuration !== undefined) clean.totalDuration = Math.max(0, patch.totalDuration);
+  if (patch.totalDuration !== undefined) clean.totalDuration = roundDuration(patch.totalDuration);
+  if (Object.keys(clean).length <= 1) return;
   try {
     await updateDoc(doc(db, 'folders', folderId), clean);
   } catch (err) {
@@ -456,11 +473,7 @@ export async function createDriveTrack(params: {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Faça login como administrador para adicionar músicas.');
 
-  const safeCover =
-    params.coverDataUrl && params.coverDataUrl.length <= 120000
-      ? params.coverDataUrl
-      : '';
-  const safeDuration = Math.max(0, Number.isFinite(params.duration) ? Number(params.duration) : 0);
+  const safeDuration = roundDuration(params.duration);
 
   const trackPayload = {
     id: params.trackId,
@@ -476,8 +489,7 @@ export async function createDriveTrack(params: {
     relativePath: truncate(params.relativePath, 300),
     source: 'drive' as const,
     driveFileId: truncate(params.driveFileId, 120),
-    ...(safeCover ? { coverDataUrl: safeCover } : {}),
-    hasCover: Boolean(safeCover),
+    hasCover: Boolean(params.coverDataUrl),
     visibility: 'shared' as const,
     uploadedByUid: uid,
     createdAt: serverTimestamp(),
@@ -563,7 +575,7 @@ export async function uploadTrackToCloud(params: {
 
   params.onProgress(94);
 
-  const safeDuration = Math.max(0, Number.isFinite(params.duration) ? params.duration : 0);
+  const safeDuration = roundDuration(params.duration);
   const trackPayload = {
     id: params.trackId,
     folderId: params.folderId,
@@ -613,7 +625,7 @@ export async function deleteCloudTrack(track: MusicTrack): Promise<void> {
     batch.delete(doc(db, 'tracks', track.id));
     batch.update(doc(db, 'folders', track.folderId), {
       trackCount: increment(-1),
-      totalDuration: increment(-Math.max(0, track.duration || 0)),
+      totalDuration: increment(-roundDuration(track.duration)),
       updatedAt: serverTimestamp(),
     });
     await batch.commit();
@@ -868,7 +880,8 @@ export async function fetchAppSettings(): Promise<AppSettings> {
   try {
     const snap = await getDoc(doc(db, 'settings', 'app'));
     return snap.exists() ? mapAppSettings(snap.data()) : DEFAULT_APP_SETTINGS;
-  } catch {
+  } catch (err) {
+    console.warn('Could not load settings/app; using defaults.', err);
     return DEFAULT_APP_SETTINGS;
   }
 }

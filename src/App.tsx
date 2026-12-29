@@ -943,6 +943,13 @@ function MscplayApp() {
     coverKey: CoverKey;
   }) => {
     if (!activeUid || !editingPlaylist) return;
+    if (
+      data.name === editingPlaylist.name &&
+      data.description === editingPlaylist.description &&
+      data.coverKey === editingPlaylist.coverKey
+    ) {
+      return;
+    }
     await updateCloudPlaylistMetadata(activeUid, editingPlaylist.id, {
       name: data.name,
       description: data.description,
