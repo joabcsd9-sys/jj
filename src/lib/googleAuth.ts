@@ -1,9 +1,7 @@
 import {
-  getRedirectResult,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -92,24 +90,6 @@ export function subscribeDriveToken(listener: (token: string | null) => void): (
 export function initGoogleAuth(
   onUserChange: (profile: GoogleUserProfile | null) => void
 ): () => void {
-  void getRedirectResult(auth)
-    .then((result) => {
-      if (result) {
-        const credential = GoogleAuthProvider.credentialFromResult(result);
-        setCachedToken(credential?.accessToken || null);
-        onUserChange(toGoogleProfile(result.user));
-      }
-    })
-    .catch((err) => {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code: unknown }).code)
-          : '';
-      if (code && code !== 'auth/popup-closed-by-user') {
-        console.warn('[Mscplay Google Auth redirect]', code);
-      }
-    });
-
   return onAuthStateChanged(auth, (user) => {
     if (user) {
       if (!isSigningIn && !cachedAccessToken) {
@@ -126,20 +106,12 @@ export function initGoogleAuth(
 export async function signInWithGoogleBrowser(): Promise<GoogleUserProfile | null> {
   isSigningIn = true;
   try {
+    // Always use popup flow to avoid cross-origin sessionStorage loss ("missing initial state")
+    // triggered by signInWithRedirect in modern mobile/incognito/partitioned browsers.
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     setCachedToken(credential?.accessToken || null);
     return toGoogleProfile(result.user);
-  } catch (err) {
-    const code =
-      typeof err === 'object' && err !== null && 'code' in err
-        ? String((err as { code: unknown }).code)
-        : '';
-    if (code === 'auth/popup-blocked' && !isInsideIframe()) {
-      await signInWithRedirect(auth, provider);
-      return null;
-    }
-    throw err;
   } finally {
     isSigningIn = false;
   }
@@ -173,7 +145,10 @@ export function mapGoogleAuthError(err: unknown): string {
     case 'auth/popup-blocked':
       return isInsideIframe()
         ? 'A janela de login foi bloqueada dentro da visualização. Permita pop-ups para este site ou abra o app em uma nova aba.'
-        : 'O navegador bloqueou a janela de login. Permita pop-ups para este site e tente novamente.';
+        : 'O navegador bloqueou a janela de login. Permita pop-ups para este site ou abra o link no Chrome/Safari fora da aba anônima e tente novamente.';
+    case 'auth/web-storage-unsupported':
+    case 'auth/missing-initial-state':
+      return 'Este navegador bloqueou o armazenamento necessário para o login. Abra o Mscplay no Chrome ou Safari (fora do modo anônimo ou navegador interno do WhatsApp/Instagram) e tente novamente.';
     case 'auth/unauthorized-domain':
       return host
         ? `O domínio "${host}" ainda não está autorizado no Firebase (projeto ${FIREBASE_PROJECT_ID}). Adicione-o em Authentication → Configurações → Domínios autorizados.`
