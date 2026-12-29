@@ -27,6 +27,7 @@ import {
 } from './SoundMixerModal';
 
 const EQ_STORAGE_KEY = 'mscplay_eq_v2';
+const VOLUME_STORAGE_KEY = 'mscplay_volume_v2';
 
 function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
@@ -101,12 +102,20 @@ export function PlayerBar({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [volume, setVolume] = useState(() => {
-    const saved = Number(localStorage.getItem('mscplay_volume'));
-    return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.85;
+    try {
+      const raw = localStorage.getItem(VOLUME_STORAGE_KEY);
+      if (raw === null || raw.trim() === '') return 0.9;
+      const saved = Number(raw);
+      return Number.isFinite(saved) && saved >= 0 && saved <= 1 ? saved : 0.9;
+    } catch {
+      return 0.9;
+    }
   });
   const [muted, setMuted] = useState(false);
   const [mixerOpen, setMixerOpen] = useState(false);
   const [eq, setEq] = useState<EqSettings>(() => loadEqSettings());
+  const eqRef = useRef<EqSettings>(eq);
+  eqRef.current = eq;
   const [analyserNode, setAnalyserNode] = useState<AnalyserNode | null>(null);
 
   // Web Audio API graph refs
@@ -163,23 +172,18 @@ export function PlayerBar({
     }
   }, []);
 
-  const ensureAudioGraph = useCallback(() => {
-    const audio = audioRef.current;
-    if (!audio) return;
-    // Only attach Web Audio source when playing a local blob URL (or already attached),
-    // preventing CORS from silencing remote cloud audio streams without CORS headers.
-    const isLocalBlob = Boolean(streamUrl && streamUrl.startsWith('blob:'));
-    if (!audioCtxRef.current && !isLocalBlob) {
-      return;
-    }
+  const isEqCustomized =
+    eq.enabled &&
+    (eq.bands.some((v) => v !== 0) ||
+      eq.preamp !== 0 ||
+      eq.bassBoost !== 0 ||
+      eq.compressor ||
+      eq.balance !== 0);
 
-    try {
-      if (!audioCtxRef.current) {
-        const AudioCtx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-        if (!AudioCtx) return;
-        const ctx = new AudioCtx();
+  const connectMediaSource = useCallback(
+    (ctx: AudioContext, audio: HTMLAudioElement) => {
+      if (sourceNodeRef.current || audioCtxRef.current !== ctx) return;
+      try {
         const source = ctx.createMediaElementSource(audio);
 
         const preamp = ctx.createGain();
@@ -228,7 +232,6 @@ export function PlayerBar({
         node.connect(analyser);
         analyser.connect(ctx.destination);
 
-        audioCtxRef.current = ctx;
         sourceNodeRef.current = source;
         preampGainRef.current = preamp;
         bassBoostFilterRef.current = bassBoost;
@@ -236,16 +239,63 @@ export function PlayerBar({
         compressorRef.current = comp;
         pannerRef.current = panner;
         setAnalyserNode(analyser);
-        applyEqToGraph(eq);
+        applyEqToGraph(eqRef.current);
+      } catch {
+        // Keep native HTMLAudioElement playback working if Web Audio fails
+      }
+    },
+    [applyEqToGraph]
+  );
+
+  const ensureAudioGraph = useCallback(
+    (force = false) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      // Only attach Web Audio source when playing a local blob URL (or already attached),
+      // preventing CORS from silencing remote cloud audio streams without CORS headers.
+      const isLocalBlob = Boolean(streamUrl && streamUrl.startsWith('blob:'));
+      if (!sourceNodeRef.current && !isLocalBlob) {
+        return;
+      }
+      // Keep native <audio> playback untouched in WebViews (e.g. AppsGeyser) until the user
+      // actually opens the mixer or has a customized EQ enabled.
+      if (!sourceNodeRef.current && !force && !mixerOpen && !isEqCustomized) {
+        return;
       }
 
-      if (audioCtxRef.current.state === 'suspended') {
-        void audioCtxRef.current.resume().catch(() => {});
+      try {
+        let ctx = audioCtxRef.current;
+        if (!ctx) {
+          const AudioCtx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          if (!AudioCtx) return;
+          ctx = new AudioCtx();
+          audioCtxRef.current = ctx;
+        }
+
+        // Only capture <audio> with createMediaElementSource once the AudioContext is actually
+        // running; attaching it while suspended mutes playback completely on mobile WebViews.
+        if (ctx.state === 'running') {
+          connectMediaSource(ctx, audio);
+        } else if (ctx.state === 'suspended') {
+          void ctx
+            .resume()
+            .then(() => {
+              if (ctx && ctx.state === 'running' && audioRef.current) {
+                connectMediaSource(ctx, audioRef.current);
+              }
+            })
+            .catch(() => {
+              // Keep native audio playing if resume is blocked
+            });
+        }
+      } catch {
+        // Fallback: continue native HTMLAudioElement playback without EQ
       }
-    } catch {
-      // Fallback: continue native HTMLAudioElement playback without EQ
-    }
-  }, [applyEqToGraph, eq, streamUrl]);
+    },
+    [connectMediaSource, isEqCustomized, mixerOpen, streamUrl]
+  );
 
   // Persist & apply EQ changes
   useEffect(() => {
@@ -268,12 +318,12 @@ export function PlayerBar({
     };
   }, []);
 
-  // Sync volume
+  // Sync volume & mute directly to the audio element
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    audio.muted = muted;
     audio.volume = muted ? 0 : volume;
-    localStorage.setItem('mscplay_volume', String(volume));
   }, [volume, muted]);
 
   // Load new local blob URL
@@ -359,16 +409,9 @@ export function PlayerBar({
 
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const volPct = muted ? 0 : volume * 100;
-  const isEqCustomized =
-    eq.enabled &&
-    (eq.bands.some((v) => v !== 0) ||
-      eq.preamp !== 0 ||
-      eq.bassBoost !== 0 ||
-      eq.compressor ||
-      eq.balance !== 0);
 
   const openMixer = () => {
-    ensureAudioGraph();
+    ensureAudioGraph(true);
     setMixerOpen(true);
   };
 
@@ -384,8 +427,14 @@ export function PlayerBar({
   };
 
   const handleVolumeChange = (v: number) => {
-    setVolume(v);
-    if (v > 0 && muted) setMuted(false);
+    const next = clamp(v, 0, 1);
+    setVolume(next);
+    try {
+      localStorage.setItem(VOLUME_STORAGE_KEY, String(next));
+    } catch {
+      // ignore storage errors
+    }
+    if (next > 0 && muted) setMuted(false);
   };
 
   const handleUpdateEq = (partial: Partial<EqSettings>) => {

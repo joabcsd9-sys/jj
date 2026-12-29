@@ -61,15 +61,6 @@ function isInsideIframe(): boolean {
   }
 }
 
-function isEmbeddedWebView(): boolean {
-  if (typeof window === 'undefined') return false;
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  const hasMedianBridge = 'median' in window || 'gonative' in window;
-  const isMedianUa = /median|gonative/i.test(ua);
-  const isAndroidWebView = /Android/i.test(ua) && /;\s*wv\)/i.test(ua);
-  return hasMedianBridge || isMedianUa || isAndroidWebView;
-}
-
 export function isOwnerEmail(email: string | null | undefined, emailVerified: boolean): boolean {
   if (!email || !emailVerified) return false;
   return email.trim().toLowerCase() === OWNER_EMAIL.toLowerCase();
@@ -113,12 +104,6 @@ export function initGoogleAuth(
 }
 
 export async function signInWithGoogleBrowser(): Promise<GoogleUserProfile | null> {
-  if (isEmbeddedWebView()) {
-    throw Object.assign(new Error('Embedded WebView OAuth is blocked by Google.'), {
-      code: 'auth/webview-not-supported',
-    });
-  }
-
   isSigningIn = true;
   try {
     // Always use popup flow to avoid cross-origin sessionStorage loss ("missing initial state")
@@ -161,8 +146,6 @@ export function mapGoogleAuthError(err: unknown): string {
       return isInsideIframe()
         ? 'A janela de login foi bloqueada dentro da visualização. Permita pop-ups para este site ou abra o app em uma nova aba.'
         : 'O navegador bloqueou a janela de login. Permita pop-ups para este site ou abra o link no Chrome/Safari fora da aba anônima e tente novamente.';
-    case 'auth/webview-not-supported':
-      return 'O Google bloqueia login dentro de apps embutidos como o Median. Para usar o Mscplay como app, abra o site no Chrome ou Safari e toque em "Adicionar à tela inicial". Se preferir continuar no Median, é necessário ativar o plugin nativo Social Login (Google).';
     case 'auth/web-storage-unsupported':
     case 'auth/missing-initial-state':
       return 'Este navegador bloqueou o armazenamento necessário para o login. Abra o Mscplay no Chrome ou Safari (fora do modo anônimo ou navegador interno do WhatsApp/Instagram) e tente novamente.';
