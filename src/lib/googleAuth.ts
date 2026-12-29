@@ -192,16 +192,48 @@ export async function signOutGoogle(): Promise<void> {
   await signOut(auth);
 }
 
+export function isUnauthorizedGoogleAuthError(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code: unknown }).code).toLowerCase()
+      : '';
+  const msg =
+    err instanceof Error
+      ? err.message.toLowerCase()
+      : typeof err === 'string'
+        ? err.toLowerCase()
+        : '';
+  return (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/user-disabled' ||
+    code === 'auth/access-denied' ||
+    code.includes('access_denied') ||
+    msg.includes('access_denied') ||
+    msg.includes('403')
+  );
+}
+
 export function mapGoogleAuthError(err: unknown): string {
   const code =
     typeof err === 'object' && err !== null && 'code' in err
       ? String((err as { code: unknown }).code)
       : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
   const host = typeof window !== 'undefined' ? window.location.hostname : '';
+
+  if (
+    code === 'auth/user-disabled' ||
+    code === 'auth/access-denied' ||
+    code.toLowerCase().includes('access_denied') ||
+    msg.includes('access_denied') ||
+    msg.includes('403')
+  ) {
+    return 'Seu e-mail não foi autorizado. Entre em contato para liberar o seu acesso.';
+  }
 
   switch (code) {
     case 'auth/popup-closed-by-user':
-      return 'Janela de login fechada antes de concluir.';
+      return 'Se apareceu acesso bloqueado pelo Google (Erro 403), seu e-mail ainda não foi autorizado. Entre em contato para liberar o seu acesso.';
     case 'auth/cancelled-popup-request':
       return 'Outro pedido de login já está aberto.';
     case 'auth/popup-blocked':

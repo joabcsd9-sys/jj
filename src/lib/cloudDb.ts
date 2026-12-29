@@ -873,16 +873,40 @@ function mapAppSettings(d: DocumentData | undefined): AppSettings {
   };
 }
 
+const APP_SETTINGS_CACHE_KEY = 'mscplay_contact_cache_v1';
+
+function writeCachedAppSettings(settings: AppSettings): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(APP_SETTINGS_CACHE_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function readCachedAppSettings(): AppSettings {
+  if (typeof window === 'undefined') return DEFAULT_APP_SETTINGS;
+  try {
+    const raw = localStorage.getItem(APP_SETTINGS_CACHE_KEY);
+    if (!raw) return DEFAULT_APP_SETTINGS;
+    return mapAppSettings(JSON.parse(raw) as DocumentData);
+  } catch {
+    return DEFAULT_APP_SETTINGS;
+  }
+}
+
 /**
  * One-time read of `settings/app` (replaces a permanent real-time listener).
  */
 export async function fetchAppSettings(): Promise<AppSettings> {
   try {
     const snap = await getDoc(doc(db, 'settings', 'app'));
-    return snap.exists() ? mapAppSettings(snap.data()) : DEFAULT_APP_SETTINGS;
+    const mapped = snap.exists() ? mapAppSettings(snap.data()) : DEFAULT_APP_SETTINGS;
+    if (snap.exists()) writeCachedAppSettings(mapped);
+    return mapped;
   } catch (err) {
     console.warn('Could not load settings/app; using defaults.', err);
-    return DEFAULT_APP_SETTINGS;
+    return readCachedAppSettings();
   }
 }
 
@@ -911,7 +935,9 @@ export async function saveAppSettings(
   };
   try {
     await setDoc(doc(db, 'settings', 'app'), payload);
-    return { ...payload, updatedAt: Date.now() };
+    const saved = { ...payload, updatedAt: Date.now() };
+    writeCachedAppSettings(saved);
+    return saved;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

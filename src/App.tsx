@@ -1,17 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ExternalLink,
   FolderUp,
   Heart,
   Home,
+  Instagram,
   Library,
   LogOut,
   Menu,
+  MessageCircle,
   Pause,
   Pencil,
   Play,
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
   ShieldCheck,
   Shuffle,
   Trash2,
@@ -28,6 +32,7 @@ import {
   fetchAppSettings,
   fetchUserLikesPage,
   fetchUserPlaylistsPage,
+  readCachedAppSettings,
   setCloudTrackLiked,
   subscribeUserPlaylists,
   updateCloudFolder,
@@ -38,6 +43,7 @@ import {
   clearInMemoryAccessToken,
   getInMemoryAccessToken,
   initGoogleAuth,
+  isUnauthorizedGoogleAuthError,
   mapGoogleAuthError,
   signInWithGoogleBrowser,
   signOutGoogle,
@@ -96,6 +102,7 @@ function MscplayApp() {
   const [driveToken, setDriveToken] = useState<string | null>(() => getInMemoryAccessToken());
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authUnauthorized, setAuthUnauthorized] = useState(false);
   const [adminAuthOpen, setAdminAuthOpen] = useState(false);
   const pendingAdminViewRef = useRef<NavView | null>(null);
   const driveAbortRef = useRef<AbortController | null>(null);
@@ -590,6 +597,7 @@ function MscplayApp() {
   const handleGoogleSignIn = useCallback(async () => {
     setAuthLoading(true);
     setAuthError(null);
+    setAuthUnauthorized(false);
     try {
       const profile = await signInWithGoogleBrowser();
       if (!profile) {
@@ -623,6 +631,7 @@ function MscplayApp() {
       } else {
         console.error('[Mscplay Google Auth]', err);
       }
+      setAuthUnauthorized(isUnauthorizedGoogleAuthError(err));
       const msg = mapGoogleAuthError(err);
       setAuthError(msg);
     } finally {
@@ -1009,11 +1018,83 @@ function MscplayApp() {
               Entre com sua conta Google para o app localizar a pasta de músicas no seu Drive e abrir todas as suas músicas.
             </p>
           </div>
-          {authError && (
+          {authError && authUnauthorized ? (() => {
+            const contact = readCachedAppSettings();
+            const digits = (contact.contactWhatsapp || '').replace(/\D/g, '');
+            const fullWa = digits.length >= 10 ? (digits.length <= 11 ? `55${digits}` : digits) : '';
+            const waUrl = fullWa
+              ? `https://wa.me/${fullWa}?text=${encodeURIComponent('Olá! Meu e-mail não foi autorizado ao tentar entrar no Mscplay. Pode liberar o meu acesso?')}`
+              : null;
+            const igRaw = (contact.contactInstagram || '').trim().replace(/^@+/, '');
+            const igUrl = igRaw
+              ? igRaw.startsWith('https://')
+                ? igRaw
+                : `https://instagram.com/${encodeURIComponent(igRaw)}`
+              : null;
+            const customLink =
+              contact.contactLink && contact.contactLink.trim().startsWith('https://')
+                ? contact.contactLink.trim()
+                : null;
+            return (
+              <div
+                role="alert"
+                className="rounded-xl border border-[#E50914]/35 bg-[#E50914]/10 p-4 text-left space-y-3"
+              >
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert className="w-4 h-4 text-[#FF4D58] shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-white">
+                      Seu e-mail não foi autorizado
+                    </p>
+                    <p className="text-xs text-[#D4D4D8] leading-relaxed">
+                      Se apareceu a tela de acesso bloqueado do Google (Erro 403), este e-mail ainda não está liberado para entrar. Entre em contato para liberar o seu acesso.
+                    </p>
+                  </div>
+                </div>
+                {(waUrl || igUrl || customLink) && (
+                  <div className="flex flex-col gap-2 pt-1">
+                    {waUrl && (
+                      <a
+                        href={waUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white text-xs font-semibold transition-colors"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        Pedir liberação no WhatsApp
+                      </a>
+                    )}
+                    {igUrl && (
+                      <a
+                        href={igUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full bg-white/10 hover:bg-white/16 text-white text-xs font-medium transition-colors"
+                      >
+                        <Instagram className="w-3.5 h-3.5 text-[#FF4D58]" />
+                        Chamar no Instagram
+                      </a>
+                    )}
+                    {customLink && (
+                      <a
+                        href={customLink}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 rounded-full border border-white/15 hover:bg-white/10 text-white text-xs font-medium transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-[#FF4D58]" />
+                        Solicitar acesso
+                      </a>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })() : authError ? (
             <p className="text-xs text-[#FF4D58] leading-relaxed" role="alert">
               {authError}
             </p>
-          )}
+          ) : null}
           <div className="flex justify-center pt-1">
             <GoogleSignInButton
               onClick={() => void handleGoogleSignIn()}
@@ -1057,11 +1138,28 @@ function MscplayApp() {
               <span className="text-white font-mono">{targetFolderName}</span>.
             </p>
           </div>
-          {(authError || driveScanError) && (
+          {authError && authUnauthorized ? (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#E50914]/35 bg-[#E50914]/10 p-4 text-left space-y-1.5"
+            >
+              <div className="flex items-start gap-2.5">
+                <ShieldAlert className="w-4 h-4 text-[#FF4D58] shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-white">
+                    Seu e-mail não foi autorizado
+                  </p>
+                  <p className="text-xs text-[#D4D4D8] leading-relaxed">
+                    Se apareceu a tela de acesso bloqueado do Google (Erro 403), entre em contato para liberar o seu acesso.
+                  </p>
+                </div>
+              </div>
+            </div>
+          ) : (authError || driveScanError) ? (
             <p className="text-xs text-[#FF4D58] leading-relaxed" role="alert">
               {authError || driveScanError}
             </p>
-          )}
+          ) : null}
           <div className="space-y-3">
             <GoogleSignInButton
               onClick={() => void handleGoogleSignIn()}
