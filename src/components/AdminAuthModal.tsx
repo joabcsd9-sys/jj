@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { LogOut, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { LogOut, ShieldCheck, X } from 'lucide-react';
 import { type GoogleUserProfile } from '../lib/googleAuth';
 import { GoogleSignInButton } from './GoogleSignInButton';
 
@@ -43,12 +43,12 @@ export function AdminAuthModal({
         <div className="flex items-center justify-between mb-4">
           <div className="flex items-center gap-2.5">
             {isWrongAccount ? (
-              <ShieldAlert className="w-5 h-5 text-[#FF4D58]" />
+              <ShieldCheck className="w-5 h-5 text-[#E50914]" />
             ) : (
               <ShieldCheck className="w-5 h-5 text-[#E50914]" />
             )}
             <h2 className="text-lg font-semibold text-white">
-              {isWrongAccount ? 'Modo ouvinte' : 'Entrar com o Google'}
+              {isWrongAccount ? 'Sua conta Google' : 'Entrar com o Google'}
             </h2>
           </div>
           <button
@@ -81,11 +81,6 @@ export function AdminAuthModal({
                 <div className="text-xs text-[#A1A1AA] font-mono truncate">{user.email}</div>
               </div>
             </div>
-
-            <p className="text-xs text-[#D4D4D8] leading-relaxed">
-              O app busca sua pasta de músicas no Google Drive para liberar faixas e playlists.
-              Somente a conta administradora pode editar a pasta e os dados de contato.
-            </p>
 
             {authError && (
               <p className="text-xs text-[#FF4D58]" role="alert">

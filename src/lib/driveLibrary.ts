@@ -364,7 +364,8 @@ export async function loadDriveAudioObjectUrl(
  */
 export async function fetchDriveTrackCoverLazy(
   accessToken: string,
-  track: MusicTrack
+  track: MusicTrack,
+  signal?: AbortSignal
 ): Promise<{ coverDataUrl: string | null; title?: string; artist?: string; album?: string } | null> {
   if (!track.driveFileId) return null;
   if (coverDataCache.has(track.driveFileId)) {
@@ -372,7 +373,7 @@ export async function fetchDriveTrackCoverLazy(
   }
 
   try {
-    const maxBytes = 393216;
+    const maxBytes = 524288;
     const end = Math.max(0, Math.min(maxBytes, track.fileSize || maxBytes) - 1);
     const res = await fetch(
       `${DRIVE_API_BASE}/files/${encodeURIComponent(track.driveFileId)}?alt=media`,
@@ -381,6 +382,7 @@ export async function fetchDriveTrackCoverLazy(
           Authorization: `Bearer ${accessToken}`,
           Range: `bytes=0-${end}`,
         },
+        signal,
       }
     );
     if (!res.ok && res.status !== 206) {

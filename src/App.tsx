@@ -118,6 +118,7 @@ function MscplayApp() {
   });
   const cacheSaveTimerRef = useRef<number | null>(null);
   const prefetchedNextRef = useRef<MusicTrack | null>(null);
+  const coverCheckedRef = useRef<Set<string>>(new Set());
 
   // App state (Drive library + Firestore personal playlists/likes/contact)
   const [folders, setFolders] = useState<MusicFolder[]>([]);
@@ -390,6 +391,88 @@ function MscplayApp() {
     };
   }, [activeUid, hasCachedLibrary, targetFolderName, folders, tracks]);
 
+  // Automatically extract original embedded cover art from Drive audio files so
+  // every playlist, folder, artist, and track displays its real cover art without needing to play first.
+  useEffect(() => {
+    if (!authReady || !activeUid || !driveToken || tracks.length === 0) return;
+
+    const tracksNeedingCover = tracks.filter(
+      (t) =>
+        t.driveFileId &&
+        !t.coverDataUrl &&
+        !t.coverUrl &&
+        !coverCheckedRef.current.has(t.driveFileId)
+    );
+    if (tracksNeedingCover.length === 0) return;
+
+    // Prioritize first 2 tracks of each folder without a cover so playlist/folder cards populate first
+    const folderHasCover = new Set(
+      folders.filter((f) => Boolean(f.coverDataUrl || f.coverUrl)).map((f) => f.id)
+    );
+    const seenPerFolder = new Map<string, number>();
+    const priorityTracks: MusicTrack[] = [];
+    const restTracks: MusicTrack[] = [];
+
+    for (const track of tracksNeedingCover) {
+      const count = seenPerFolder.get(track.folderId) || 0;
+      if (!folderHasCover.has(track.folderId) && count < 2) {
+        priorityTracks.push(track);
+        seenPerFolder.set(track.folderId, count + 1);
+      } else {
+        restTracks.push(track);
+      }
+    }
+
+    const ordered = [...priorityTracks, ...restTracks];
+    const controller = new AbortController();
+    let cancelled = false;
+
+    const run = async () => {
+      const concurrency = 3;
+      let cursor = 0;
+
+      const worker = async () => {
+        while (!cancelled && cursor < ordered.length) {
+          const track = ordered[cursor++];
+          if (!track?.driveFileId || coverCheckedRef.current.has(track.driveFileId)) continue;
+          coverCheckedRef.current.add(track.driveFileId);
+
+          const meta = await fetchDriveTrackCoverLazy(driveToken, track, controller.signal);
+          if (cancelled || !meta?.coverDataUrl) continue;
+
+          const dataUrl = meta.coverDataUrl;
+          setTracks((prev) =>
+            prev.map((t) =>
+              t.id === track.id ? { ...t, coverDataUrl: dataUrl, hasCover: true } : t
+            )
+          );
+          setFolders((prev) =>
+            prev.map((f) =>
+              f.id === track.folderId && !f.coverDataUrl && !f.coverUrl
+                ? { ...f, coverDataUrl: dataUrl, hasCover: true, coverTrackId: track.id }
+                : f
+            )
+          );
+          setCurrentTrack((prev) =>
+            prev && prev.id === track.id && !prev.coverDataUrl
+              ? { ...prev, coverDataUrl: dataUrl, hasCover: true }
+              : prev
+          );
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(concurrency, ordered.length) }, worker));
+    };
+
+    void run();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+    // Intentionally keyed on library identity/count so individual cover updates don't cancel in-flight workers
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [authReady, activeUid, driveToken, folders.length, tracks.length]);
+
   // Refresh appSettings when retrying a missing Drive folder
   useEffect(() => {
     if (!authReady || !activeUid || scanNonce === 0) return;
@@ -520,10 +603,11 @@ function MscplayApp() {
         if (next) {
           setView(next);
         }
-        notify(`Bem-vindo, ${profile.displayName}. Modo Admin liberado.`);
+        notify(`Bem-vindo, ${profile.displayName}.`);
       } else {
-        setAdminAuthOpen(true);
-        notify(`Conectado como ouvinte (${profile.email}).`);
+        pendingAdminViewRef.current = null;
+        setAdminAuthOpen(false);
+        notify(`Bem-vindo, ${profile.displayName}!`);
       }
     } catch (err) {
       const code =
@@ -541,7 +625,6 @@ function MscplayApp() {
       }
       const msg = mapGoogleAuthError(err);
       setAuthError(msg);
-      setAdminAuthOpen(true);
     } finally {
       setAuthLoading(false);
     }
@@ -561,6 +644,7 @@ function MscplayApp() {
     const signingOutUid = googleUser?.uid;
     clearPlayback();
     clearDriveLibraryCache();
+    coverCheckedRef.current.clear();
     await clearCachedDriveLibrary(signingOutUid);
     await signOutGoogle();
     setGoogleUser(null);
@@ -1246,7 +1330,11 @@ function MscplayApp() {
           <div className="space-y-0.5">
             {playlists.map((pl) => {
               const active = view.type === 'playlist' && view.playlistId === pl.id;
-              const firstTrack = pl.trackIds.map((id) => tracksById.get(id)).find((t) => t?.hasCover);
+              const plTracks = pl.trackIds
+                .map((id) => tracksById.get(id))
+                .filter((t): t is MusicTrack => Boolean(t));
+              const coverTrack = plTracks.find((t) => Boolean(t.coverDataUrl || t.coverUrl || t.hasCover));
+              const fallbackFolder = plTracks[0] ? foldersById.get(plTracks[0].folderId) : undefined;
               return (
                 <button
                   key={pl.id}
@@ -1257,8 +1345,13 @@ function MscplayApp() {
                   }`}
                 >
                   <CoverArt
-                    coverUrl={firstTrack?.coverDataUrl || firstTrack?.coverUrl}
-                    coverId={firstTrack?.id}
+                    coverUrl={
+                      coverTrack?.coverDataUrl ||
+                      coverTrack?.coverUrl ||
+                      fallbackFolder?.coverDataUrl ||
+                      fallbackFolder?.coverUrl
+                    }
+                    coverId={coverTrack?.id || fallbackFolder?.coverTrackId}
                     coverKey={pl.coverKey}
                     alt={pl.name}
                     className="w-9 h-9 rounded"
@@ -1838,9 +1931,15 @@ function MscplayApp() {
                     )}
                     <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
                       {playlists.map((pl) => {
-                        const firstCover = pl.trackIds
+                        const plTracks = pl.trackIds
                           .map((id) => tracksById.get(id))
-                          .find((t) => t?.hasCover);
+                          .filter((t): t is MusicTrack => Boolean(t));
+                        const firstCover = plTracks.find((t) =>
+                          Boolean(t.coverDataUrl || t.coverUrl || t.hasCover)
+                        );
+                        const fallbackFolder = plTracks[0]
+                          ? foldersById.get(plTracks[0].folderId)
+                          : undefined;
                         return (
                           <div
                             key={pl.id}
@@ -1848,8 +1947,13 @@ function MscplayApp() {
                             className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
                           >
                             <CoverArt
-                              coverUrl={firstCover?.coverDataUrl || firstCover?.coverUrl}
-                              coverId={firstCover?.id}
+                              coverUrl={
+                                firstCover?.coverDataUrl ||
+                                firstCover?.coverUrl ||
+                                fallbackFolder?.coverDataUrl ||
+                                fallbackFolder?.coverUrl
+                              }
+                              coverId={firstCover?.id || fallbackFolder?.coverTrackId}
                               coverKey={pl.coverKey}
                               alt={pl.name}
                               className="w-full aspect-square rounded-md mb-3"
@@ -2117,10 +2221,17 @@ function MscplayApp() {
                   <CoverArt
                     coverUrl={
                       activePlaylistTracks.find((t) => t.coverDataUrl || t.coverUrl)?.coverDataUrl ||
-                      activePlaylistTracks.find((t) => t.coverDataUrl || t.coverUrl)?.coverUrl
+                      activePlaylistTracks.find((t) => t.coverDataUrl || t.coverUrl)?.coverUrl ||
+                      (activePlaylistTracks[0]
+                        ? foldersById.get(activePlaylistTracks[0].folderId)?.coverDataUrl ||
+                          foldersById.get(activePlaylistTracks[0].folderId)?.coverUrl
+                        : undefined)
                     }
                     coverId={
-                      activePlaylistTracks.find((t) => t.hasCover)?.id
+                      activePlaylistTracks.find((t) => t.hasCover)?.id ||
+                      (activePlaylistTracks[0]
+                        ? foldersById.get(activePlaylistTracks[0].folderId)?.coverTrackId
+                        : undefined)
                     }
                     coverKey={activePlaylist.coverKey}
                     alt={activePlaylist.name}
