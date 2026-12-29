@@ -1,15 +1,25 @@
 import {
+  arrayRemove,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
+  getDoc,
+  getDocs,
   increment,
   limit,
   onSnapshot,
+  orderBy,
   query,
+  serverTimestamp,
   setDoc,
+  startAfter,
+  Timestamp,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type QueryDocumentSnapshot,
 } from 'firebase/firestore';
 import {
   deleteObject,
@@ -18,9 +28,86 @@ import {
   uploadBytes,
   uploadBytesResumable,
 } from 'firebase/storage';
-import { auth, db, FIREBASE_PROJECT_ID, handleFirestoreError, OperationType, storage } from './firebase';
+import {
+  auth,
+  db,
+  FIREBASE_PROJECT_ID,
+  handleFirestoreError,
+  OperationType,
+  storage,
+} from './firebase';
 import { truncate } from './covers';
-import type { AppSettings, LocalMember, MusicFolder, MusicTrack, Playlist } from './types';
+import type {
+  AccessStatus,
+  AppSettings,
+  CoverKey,
+  LocalMember,
+  MusicFolder,
+  MusicTrack,
+  Playlist,
+} from './types';
+
+export type FirestoreCursor = QueryDocumentSnapshot<DocumentData> | null;
+
+export interface PageResult<T> {
+  items: T[];
+  lastCursor: FirestoreCursor;
+  hasMore: boolean;
+}
+
+export const PLAYLISTS_PAGE_SIZE = 50;
+export const LIKES_PAGE_SIZE = 200;
+export const ACCESS_LIST_PAGE_SIZE = 25;
+export const FOLDERS_PAGE_SIZE = 50;
+export const TRACKS_PAGE_SIZE = 100;
+
+function toMillis(value: unknown, fallback = 0): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (value instanceof Timestamp) return value.toMillis();
+  if (
+    value &&
+    typeof value === 'object' &&
+    'toMillis' in value &&
+    typeof (value as { toMillis: unknown }).toMillis === 'function'
+  ) {
+    return (value as { toMillis: () => number }).toMillis();
+  }
+  return fallback;
+}
+
+function mapFolderDoc(data: DocumentData): MusicFolder {
+  return {
+    ...(data as MusicFolder),
+    createdAt: toMillis(data.createdAt),
+    updatedAt: toMillis(data.updatedAt),
+  };
+}
+
+function mapTrackDoc(data: DocumentData): MusicTrack {
+  return {
+    ...(data as MusicTrack),
+    createdAt: toMillis(data.createdAt),
+  };
+}
+
+function mapPlaylistDoc(data: DocumentData): Playlist {
+  const now = Date.now();
+  return {
+    ...(data as Playlist),
+    trackIds: Array.isArray(data.trackIds) ? data.trackIds : [],
+    createdAt: toMillis(data.createdAt, now),
+    updatedAt: toMillis(data.updatedAt, now),
+  };
+}
+
+function mapMemberDoc(data: DocumentData): LocalMember {
+  const now = Date.now();
+  return {
+    ...(data as LocalMember),
+    createdAt: toMillis(data.createdAt, now),
+    updatedAt: toMillis(data.updatedAt, now),
+  };
+}
 
 function safeExtFromName(fileName: string, mimeType: string): string {
   const match = fileName.toLowerCase().match(/\.([a-z0-9]{2,5})$/);
@@ -69,64 +156,90 @@ export function mapStorageError(err: unknown): string {
 }
 
 /* -------------------------------------------------------------------------- */
-/*                               Subscriptions                                */
+/*                   Shared Catalog Queries (legacy/optional)                 */
 /* -------------------------------------------------------------------------- */
 
-export function subscribeFolders(
-  onData: (folders: MusicFolder[]) => void,
-  onError?: (message: string) => void
-): () => void {
+export async function fetchFoldersPage(
+  pageSize = FOLDERS_PAGE_SIZE,
+  cursor: FirestoreCursor = null
+): Promise<PageResult<MusicFolder>> {
   const path = 'folders';
-  const q = query(collection(db, path), where('visibility', '==', 'shared'), limit(200));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => d.data() as MusicFolder)
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      onData(list);
-    },
-    (err) => {
-      if (onError) onError('Erro ao carregar pastas do servidor.');
-      handleFirestoreError(err, OperationType.LIST, path);
-    }
-  );
+  const baseConstraints = [
+    where('visibility', '==', 'shared'),
+    orderBy('updatedAt', 'desc'),
+    ...(cursor ? [startAfter(cursor)] : []),
+    limit(pageSize + 1),
+  ];
+  try {
+    const snap = await getDocs(query(collection(db, path), ...baseConstraints));
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: pageDocs.map((d) => mapFolderDoc(d.data())),
+      lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
+      hasMore,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
 }
 
-export function subscribeTracks(
-  onData: (tracks: MusicTrack[]) => void,
-  onError?: (message: string) => void
-): () => void {
+export async function fetchTracksPage(
+  pageSize = TRACKS_PAGE_SIZE,
+  cursor: FirestoreCursor = null
+): Promise<PageResult<MusicTrack>> {
   const path = 'tracks';
-  const q = query(collection(db, path), where('visibility', '==', 'shared'), limit(1000));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => d.data() as MusicTrack)
-        .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-      onData(list);
-    },
-    (err) => {
-      if (onError) onError('Erro ao carregar músicas do servidor.');
-      handleFirestoreError(err, OperationType.LIST, path);
-    }
-  );
+  const baseConstraints = [
+    where('visibility', '==', 'shared'),
+    orderBy('createdAt', 'desc'),
+    ...(cursor ? [startAfter(cursor)] : []),
+    limit(pageSize + 1),
+  ];
+  try {
+    const snap = await getDocs(query(collection(db, path), ...baseConstraints));
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: pageDocs.map((d) => mapTrackDoc(d.data())),
+      lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
+      hasMore,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
 }
 
+/* -------------------------------------------------------------------------- */
+/*                  Personal Playlists & Likes (per-user)                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Live subscription to the most recent page of a user's personal playlists.
+ * Uses the automatic single-field index on `updatedAt` (path-bound owner rule).
+ */
 export function subscribeUserPlaylists(
   uid: string,
-  onData: (playlists: Playlist[]) => void
+  onData: (playlists: Playlist[], meta: { lastCursor: FirestoreCursor; hasMore: boolean }) => void,
+  pageSize = PLAYLISTS_PAGE_SIZE
 ): () => void {
   const path = `users/${uid}/playlists`;
-  const q = query(collection(db, path), where('ownerUid', '==', uid), limit(200));
+  const q = query(
+    collection(db, path),
+    orderBy('updatedAt', 'desc'),
+    limit(pageSize + 1)
+  );
   return onSnapshot(
     q,
     (snap) => {
-      const list = snap.docs
-        .map((d) => d.data() as Playlist)
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      onData(list);
+      const hasMore = snap.docs.length > pageSize;
+      const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+      onData(
+        pageDocs.map((d) => mapPlaylistDoc(d.data())),
+        {
+          lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : null,
+          hasMore,
+        }
+      );
     },
     (err) => {
       handleFirestoreError(err, OperationType.LIST, path);
@@ -134,38 +247,94 @@ export function subscribeUserPlaylists(
   );
 }
 
-export function subscribeUserLikes(
+/**
+ * Loads older playlist pages on demand using a Firestore document cursor.
+ */
+export async function fetchUserPlaylistsPage(
   uid: string,
-  onData: (likedIds: string[]) => void
-): () => void {
-  const path = `users/${uid}/likes`;
-  const q = query(collection(db, path), where('ownerUid', '==', uid), limit(1000));
-  return onSnapshot(
-    q,
-    (snap) => {
-      onData(snap.docs.map((d) => d.id));
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
-    }
-  );
+  cursor: FirestoreCursor,
+  pageSize = PLAYLISTS_PAGE_SIZE
+): Promise<PageResult<Playlist>> {
+  const path = `users/${uid}/playlists`;
+  try {
+    const q = query(
+      collection(db, path),
+      orderBy('updatedAt', 'desc'),
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(pageSize + 1)
+    );
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: pageDocs.map((d) => mapPlaylistDoc(d.data())),
+      lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
+      hasMore,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
 }
 
-export function subscribeAccessList(onData: (members: LocalMember[]) => void): () => void {
+/**
+ * Paginated one-time read of a user's liked track IDs (replaces a 1,000-doc live listener).
+ * Uses the automatic single-field index on `createdAt` (path-bound owner rule).
+ */
+export async function fetchUserLikesPage(
+  uid: string,
+  cursor: FirestoreCursor = null,
+  pageSize = LIKES_PAGE_SIZE
+): Promise<PageResult<string>> {
+  const path = `users/${uid}/likes`;
+  try {
+    const q = query(
+      collection(db, path),
+      orderBy('createdAt', 'desc'),
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(pageSize + 1)
+    );
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: pageDocs.map((d) => d.id),
+      lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
+      hasMore,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                     Admin-Only Access List (paginated)                     */
+/* -------------------------------------------------------------------------- */
+
+export async function fetchAccessListPage(
+  cursor: FirestoreCursor = null,
+  pageSize = ACCESS_LIST_PAGE_SIZE,
+  statusFilter?: AccessStatus
+): Promise<PageResult<LocalMember>> {
   const path = 'accessList';
-  const q = query(collection(db, path), limit(500));
-  return onSnapshot(
-    q,
-    (snap) => {
-      const list = snap.docs
-        .map((d) => d.data() as LocalMember)
-        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-      onData(list);
-    },
-    (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
-    }
-  );
+  try {
+    const q = query(
+      collection(db, path),
+      ...(statusFilter ? [where('status', '==', statusFilter)] : []),
+      orderBy('updatedAt', 'desc'),
+      ...(cursor ? [startAfter(cursor)] : []),
+      limit(pageSize + 1)
+    );
+    const snap = await getDocs(q);
+    const hasMore = snap.docs.length > pageSize;
+    const pageDocs = hasMore ? snap.docs.slice(0, pageSize) : snap.docs;
+    return {
+      items: pageDocs.map((d) => mapMemberDoc(d.data())),
+      lastCursor: pageDocs.length > 0 ? pageDocs[pageDocs.length - 1] : cursor,
+      hasMore,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -197,13 +366,15 @@ async function safeDeleteStoragePath(path: string | undefined): Promise<void> {
 }
 
 /* -------------------------------------------------------------------------- */
-/*                             Folders & Tracks                               */
+/*                       Folders & Tracks (atomic writes)                     */
 /* -------------------------------------------------------------------------- */
 
-export async function createCloudFolder(folder: Omit<MusicFolder, 'visibility' | 'createdByUid'>): Promise<MusicFolder> {
+export async function createCloudFolder(
+  folder: Omit<MusicFolder, 'visibility' | 'createdByUid'>
+): Promise<MusicFolder> {
   const uid = auth.currentUser?.uid;
   if (!uid) throw new Error('Faça login como administrador para criar pastas.');
-  const payload: MusicFolder = {
+  const payload = {
     id: folder.id,
     name: truncate(folder.name, 120),
     description: truncate(folder.description, 300),
@@ -211,19 +382,20 @@ export async function createCloudFolder(folder: Omit<MusicFolder, 'visibility' |
     ...(folder.coverUrl ? { coverUrl: truncate(folder.coverUrl, 1200) } : {}),
     ...(folder.coverDataUrl ? { coverDataUrl: folder.coverDataUrl } : {}),
     ...(folder.coverPath ? { coverPath: truncate(folder.coverPath, 240) } : {}),
-    ...(folder.coverTrackId ? { coverTrackId: truncate(folder.coverTrackId, 80) } : {}),
+    ...(folder.coverTrackId ? { coverTrackId: truncate(folder.coverTrackId, 128) } : {}),
     ...(folder.driveFolderId ? { driveFolderId: truncate(folder.driveFolderId, 120) } : {}),
     trackCount: Math.max(0, Math.round(folder.trackCount)),
     totalDuration: Math.max(0, folder.totalDuration),
-    visibility: 'shared',
+    visibility: 'shared' as const,
     createdByUid: uid,
-    createdAt: folder.createdAt,
-    updatedAt: folder.updatedAt,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
   const path = `folders/${payload.id}`;
   try {
     await setDoc(doc(db, 'folders', payload.id), payload);
-    return payload;
+    const now = Date.now();
+    return { ...payload, createdAt: now, updatedAt: now };
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -248,14 +420,14 @@ export async function updateCloudFolder(
   >
 ): Promise<void> {
   const path = `folders/${folderId}`;
-  const clean: Record<string, unknown> = { updatedAt: Date.now() };
+  const clean: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (patch.name !== undefined) clean.name = truncate(patch.name, 120);
   if (patch.description !== undefined) clean.description = truncate(patch.description, 300);
   if (patch.coverKey !== undefined) clean.coverKey = patch.coverKey;
   if (patch.coverUrl !== undefined) clean.coverUrl = truncate(patch.coverUrl, 1200);
   if (patch.coverDataUrl !== undefined) clean.coverDataUrl = patch.coverDataUrl;
   if (patch.coverPath !== undefined) clean.coverPath = truncate(patch.coverPath, 240);
-  if (patch.coverTrackId !== undefined) clean.coverTrackId = truncate(patch.coverTrackId, 80);
+  if (patch.coverTrackId !== undefined) clean.coverTrackId = truncate(patch.coverTrackId, 128);
   if (patch.driveFolderId !== undefined) clean.driveFolderId = truncate(patch.driveFolderId, 120);
   if (patch.trackCount !== undefined) clean.trackCount = Math.max(0, Math.round(patch.trackCount));
   if (patch.totalDuration !== undefined) clean.totalDuration = Math.max(0, patch.totalDuration);
@@ -288,8 +460,9 @@ export async function createDriveTrack(params: {
     params.coverDataUrl && params.coverDataUrl.length <= 120000
       ? params.coverDataUrl
       : '';
+  const safeDuration = Math.max(0, Number.isFinite(params.duration) ? Number(params.duration) : 0);
 
-  const track: MusicTrack = {
+  const trackPayload = {
     id: params.trackId,
     folderId: params.folderId,
     title: truncate(params.title || params.fileName, 180),
@@ -298,22 +471,29 @@ export async function createDriveTrack(params: {
     fileName: truncate(params.fileName, 240),
     mimeType: truncate(params.mimeType || 'audio/mpeg', 80),
     fileSize: Math.max(0, params.fileSize || 0),
-    duration: Math.max(0, Number.isFinite(params.duration) ? Number(params.duration) : 0),
+    duration: safeDuration,
     trackNumber: Math.max(0, Math.round(params.trackNumber || 0)),
     relativePath: truncate(params.relativePath, 300),
-    source: 'drive',
+    source: 'drive' as const,
     driveFileId: truncate(params.driveFileId, 120),
     ...(safeCover ? { coverDataUrl: safeCover } : {}),
     hasCover: Boolean(safeCover),
-    visibility: 'shared',
+    visibility: 'shared' as const,
     uploadedByUid: uid,
-    createdAt: Date.now(),
+    createdAt: serverTimestamp(),
   };
 
-  const path = `tracks/${track.id}`;
+  const path = `tracks/${trackPayload.id}`;
   try {
-    await setDoc(doc(db, 'tracks', track.id), track);
-    return track;
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'tracks', trackPayload.id), trackPayload);
+    batch.update(doc(db, 'folders', params.folderId), {
+      trackCount: increment(1),
+      totalDuration: increment(safeDuration),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return { ...trackPayload, createdAt: Date.now() };
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -383,7 +563,8 @@ export async function uploadTrackToCloud(params: {
 
   params.onProgress(94);
 
-  const track: MusicTrack = {
+  const safeDuration = Math.max(0, Number.isFinite(params.duration) ? params.duration : 0);
+  const trackPayload = {
     id: params.trackId,
     folderId: params.folderId,
     title: truncate(params.title || params.file.name, 180),
@@ -392,98 +573,86 @@ export async function uploadTrackToCloud(params: {
     fileName: truncate(params.file.name, 240),
     mimeType: truncate(params.file.type || 'audio/mpeg', 80),
     fileSize: params.file.size,
-    duration: Math.max(0, Number.isFinite(params.duration) ? params.duration : 0),
+    duration: safeDuration,
     trackNumber: Math.max(0, Math.round(params.trackNumber || 0)),
     relativePath: truncate(params.relativePath, 300),
+    source: 'cloud' as const,
     audioUrl: truncate(audioUrl, 1200),
     audioPath: truncate(audioPath, 240),
     ...(coverUrl ? { coverUrl: truncate(coverUrl, 1200), coverPath: truncate(coverPath, 240) } : {}),
     hasCover: Boolean(coverUrl),
-    visibility: 'shared',
+    visibility: 'shared' as const,
     uploadedByUid: uid,
-    createdAt: Date.now(),
+    createdAt: serverTimestamp(),
   };
 
-  const path = `tracks/${track.id}`;
+  const path = `tracks/${trackPayload.id}`;
   try {
-    await setDoc(doc(db, 'tracks', track.id), track);
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'tracks', trackPayload.id), trackPayload);
+    batch.update(doc(db, 'folders', params.folderId), {
+      trackCount: increment(1),
+      totalDuration: increment(safeDuration),
+      ...(coverUrl ? { coverUrl: truncate(coverUrl, 1200), coverTrackId: trackPayload.id } : {}),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
     params.onProgress(100);
-    return track;
+    return { ...trackPayload, createdAt: Date.now() };
   } catch (err) {
-    // Cleanup uploaded files if Firestore write fails
     await safeDeleteStoragePath(audioPath);
     await safeDeleteStoragePath(coverPath);
     handleFirestoreError(err, OperationType.CREATE, path);
   }
 }
 
-export async function incrementFolderStats(
-  folderId: string,
-  addedCount: number,
-  addedDuration: number,
-  coverUrl?: string,
-  coverTrackId?: string,
-  coverDataUrl?: string
-): Promise<void> {
-  const path = `folders/${folderId}`;
-  const patch: Record<string, unknown> = {
-    trackCount: increment(addedCount),
-    totalDuration: increment(addedDuration),
-    updatedAt: Date.now(),
-  };
-  if (coverUrl) patch.coverUrl = truncate(coverUrl, 1200);
-  if (coverDataUrl && coverDataUrl.length <= 120000) patch.coverDataUrl = coverDataUrl;
-  if (coverTrackId) patch.coverTrackId = truncate(coverTrackId, 80);
-  try {
-    await updateDoc(doc(db, 'folders', folderId), patch);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
-  }
-}
-
 export async function deleteCloudTrack(track: MusicTrack): Promise<void> {
   const path = `tracks/${track.id}`;
   try {
-    await deleteDoc(doc(db, 'tracks', track.id));
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'tracks', track.id));
+    batch.update(doc(db, 'folders', track.folderId), {
+      trackCount: increment(-1),
+      totalDuration: increment(-Math.max(0, track.duration || 0)),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
 
   await safeDeleteStoragePath(track.audioPath);
   await safeDeleteStoragePath(track.coverPath);
-
-  try {
-    await updateDoc(doc(db, 'folders', track.folderId), {
-      trackCount: increment(-1),
-      totalDuration: increment(-Math.max(0, track.duration || 0)),
-      updatedAt: Date.now(),
-    });
-  } catch {
-    // Folder might already be deleted
-  }
 }
 
 export async function deleteCloudFolder(
   folder: MusicFolder,
   folderTracks: MusicTrack[]
 ): Promise<void> {
-  // Delete track docs in chunks of 400
-  for (let i = 0; i < folderTracks.length; i += 400) {
-    const batch = writeBatch(db);
-    for (const t of folderTracks.slice(i, i + 400)) {
-      batch.delete(doc(db, 'tracks', t.id));
-    }
+  if (folderTracks.length === 0) {
     try {
-      await batch.commit();
+      await deleteDoc(doc(db, 'folders', folder.id));
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `folders/${folder.id}`);
     }
-  }
-
-  try {
-    await deleteDoc(doc(db, 'folders', folder.id));
-  } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `folders/${folder.id}`);
+  } else {
+    // Delete tracks in chunks of 400 and delete the folder doc atomically in the last chunk
+    for (let i = 0; i < folderTracks.length; i += 400) {
+      const chunk = folderTracks.slice(i, i + 400);
+      const isLastChunk = i + 400 >= folderTracks.length;
+      const batch = writeBatch(db);
+      for (const t of chunk) {
+        batch.delete(doc(db, 'tracks', t.id));
+      }
+      if (isLastChunk) {
+        batch.delete(doc(db, 'folders', folder.id));
+      }
+      try {
+        await batch.commit();
+      } catch (err) {
+        handleFirestoreError(err, OperationType.DELETE, `folders/${folder.id}`);
+      }
+    }
   }
 
   await safeDeleteStoragePath(folder.coverPath);
@@ -499,22 +668,77 @@ export async function deleteCloudFolder(
 /*                       Personal Playlists & Likes                           */
 /* -------------------------------------------------------------------------- */
 
-export async function saveCloudPlaylist(uid: string, playlist: Playlist): Promise<void> {
+export async function createCloudPlaylist(
+  uid: string,
+  playlist: Pick<Playlist, 'id' | 'name' | 'description' | 'coverKey'>
+): Promise<Playlist> {
   const path = `users/${uid}/playlists/${playlist.id}`;
-  const payload: Playlist = {
+  const payload = {
     id: playlist.id,
     ownerUid: uid,
     name: truncate(playlist.name, 120),
     description: truncate(playlist.description, 300),
     coverKey: playlist.coverKey,
-    trackIds: playlist.trackIds.slice(0, 100),
-    createdAt: playlist.createdAt,
-    updatedAt: playlist.updatedAt,
+    trackIds: [] as string[],
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
   try {
     await setDoc(doc(db, 'users', uid, 'playlists', playlist.id), payload);
+    const now = Date.now();
+    return { ...payload, createdAt: now, updatedAt: now };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudPlaylistMetadata(
+  uid: string,
+  playlistId: string,
+  patch: { name: string; description: string; coverKey: CoverKey }
+): Promise<void> {
+  const path = `users/${uid}/playlists/${playlistId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'playlists', playlistId), {
+      name: truncate(patch.name, 120),
+      description: truncate(patch.description, 300),
+      coverKey: patch.coverKey,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function addTrackToCloudPlaylist(
+  uid: string,
+  playlistId: string,
+  trackId: string
+): Promise<void> {
+  const path = `users/${uid}/playlists/${playlistId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'playlists', playlistId), {
+      trackIds: arrayUnion(trackId),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeTrackFromCloudPlaylist(
+  uid: string,
+  playlistId: string,
+  trackId: string
+): Promise<void> {
+  const path = `users/${uid}/playlists/${playlistId}`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'playlists', playlistId), {
+      trackIds: arrayRemove(trackId),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -538,7 +762,7 @@ export async function setCloudTrackLiked(
       await setDoc(doc(db, 'users', uid, 'likes', trackId), {
         trackId,
         ownerUid: uid,
-        createdAt: Date.now(),
+        createdAt: serverTimestamp(),
       });
     } else {
       await deleteDoc(doc(db, 'users', uid, 'likes', trackId));
@@ -552,22 +776,44 @@ export async function setCloudTrackLiked(
 /*                          Admin-Only Access List                            */
 /* -------------------------------------------------------------------------- */
 
-export async function saveCloudMember(member: LocalMember): Promise<void> {
+export async function createCloudMember(
+  member: Omit<LocalMember, 'createdAt' | 'updatedAt'>
+): Promise<LocalMember> {
   const path = `accessList/${member.id}`;
-  const payload: LocalMember = {
+  const payload = {
     id: member.id,
     email: truncate(member.email.toLowerCase(), 200),
     displayName: truncate(member.displayName, 120),
     note: truncate(member.note, 160),
     role: member.role,
     status: member.status,
-    createdAt: member.createdAt,
-    updatedAt: member.updatedAt,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
   };
   try {
     await setDoc(doc(db, 'accessList', member.id), payload);
+    const now = Date.now();
+    return { ...payload, createdAt: now, updatedAt: now };
   } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateCloudMember(
+  memberId: string,
+  patch: { displayName?: string; note?: string; status: AccessStatus }
+): Promise<void> {
+  const path = `accessList/${memberId}`;
+  const clean: Record<string, unknown> = {
+    status: patch.status,
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.displayName !== undefined) clean.displayName = truncate(patch.displayName, 120);
+  if (patch.note !== undefined) clean.note = truncate(patch.note, 160);
+  try {
+    await updateDoc(doc(db, 'accessList', memberId), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -595,52 +841,64 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   updatedAt: 0,
 };
 
-export function subscribeAppSettings(onData: (settings: AppSettings) => void): () => void {
-  return onSnapshot(
-    doc(db, 'settings', 'app'),
-    (snap) => {
-      if (!snap.exists()) {
-        onData(DEFAULT_APP_SETTINGS);
-        return;
-      }
-      const d = snap.data() as Partial<AppSettings>;
-      const folderName = (d.driveFolderName || '').trim() || 'atualizacao0101';
-      onData({
-        driveFolderName: folderName,
-        contactName: d.contactName || '',
-        contactWhatsapp: d.contactWhatsapp || '',
-        contactInstagram: d.contactInstagram || '',
-        contactLink: d.contactLink || '',
-        missingFolderMessage:
-          d.missingFolderMessage || DEFAULT_APP_SETTINGS.missingFolderMessage,
-        updatedAt: d.updatedAt || 0,
-      });
-    },
-    () => {
-      onData(DEFAULT_APP_SETTINGS);
-    }
-  );
+function mapAppSettings(d: DocumentData | undefined): AppSettings {
+  if (!d) return DEFAULT_APP_SETTINGS;
+  const folderName =
+    typeof d.driveFolderName === 'string' && d.driveFolderName.trim()
+      ? d.driveFolderName.trim()
+      : 'atualizacao0101';
+  return {
+    driveFolderName: folderName,
+    contactName: typeof d.contactName === 'string' ? d.contactName : '',
+    contactWhatsapp: typeof d.contactWhatsapp === 'string' ? d.contactWhatsapp : '',
+    contactInstagram: typeof d.contactInstagram === 'string' ? d.contactInstagram : '',
+    contactLink: typeof d.contactLink === 'string' ? d.contactLink : '',
+    missingFolderMessage:
+      typeof d.missingFolderMessage === 'string' && d.missingFolderMessage.trim()
+        ? d.missingFolderMessage
+        : DEFAULT_APP_SETTINGS.missingFolderMessage,
+    updatedAt: toMillis(d.updatedAt),
+  };
 }
 
-export async function saveAppSettings(settings: Omit<AppSettings, 'updatedAt'>): Promise<void> {
+/**
+ * One-time read of `settings/app` (replaces a permanent real-time listener).
+ */
+export async function fetchAppSettings(): Promise<AppSettings> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'app'));
+    return snap.exists() ? mapAppSettings(snap.data()) : DEFAULT_APP_SETTINGS;
+  } catch {
+    return DEFAULT_APP_SETTINGS;
+  }
+}
+
+export async function saveAppSettings(
+  settings: Omit<AppSettings, 'updatedAt'>
+): Promise<AppSettings> {
   const path = 'settings/app';
   const rawLink = settings.contactLink.trim();
   const safeLink = rawLink && rawLink.startsWith('https://') ? truncate(rawLink, 500) : '';
   const folderName = truncate((settings.driveFolderName || '').trim() || 'atualizacao0101', 120);
-  const payload: AppSettings = {
+  const safeWhatsapp = truncate(
+    settings.contactWhatsapp.replace(/[^0-9+\-()\s]/g, '').trim(),
+    40
+  );
+  const payload = {
     driveFolderName: folderName,
     contactName: truncate(settings.contactName.trim(), 120),
-    contactWhatsapp: truncate(settings.contactWhatsapp.trim(), 40),
+    contactWhatsapp: safeWhatsapp,
     contactInstagram: truncate(settings.contactInstagram.trim(), 80),
     contactLink: safeLink,
     missingFolderMessage: truncate(
       settings.missingFolderMessage.trim() || DEFAULT_APP_SETTINGS.missingFolderMessage,
       500
     ),
-    updatedAt: Date.now(),
+    updatedAt: serverTimestamp(),
   };
   try {
     await setDoc(doc(db, 'settings', 'app'), payload);
+    return { ...payload, updatedAt: Date.now() };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

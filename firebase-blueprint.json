@@ -5,14 +5,14 @@
       "description": "Shared music folder linked to Google Drive or cloud storage and readable by all signed-in accounts.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "description": { "type": "string", "maxLength": 300 },
         "coverKey": { "type": "string", "enum": ["vinyl", "acoustic", "night", "synth", "liked"] },
         "coverUrl": { "type": "string", "maxLength": 1200 },
         "coverDataUrl": { "type": "string", "maxLength": 120000 },
         "coverPath": { "type": "string", "maxLength": 240 },
-        "coverTrackId": { "type": "string", "maxLength": 80 },
+        "coverTrackId": { "type": "string", "maxLength": 128 },
         "driveFolderId": { "type": "string", "maxLength": 120 },
         "trackCount": { "type": "number" },
         "totalDuration": { "type": "number" },
@@ -28,8 +28,8 @@
       "description": "Shared audio track metadata referencing Google Drive audio files (or legacy cloud URLs) and optional lightweight cover art.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "folderId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "title": { "type": "string", "minLength": 1, "maxLength": 180 },
         "artist": { "type": "string", "minLength": 1, "maxLength": 140 },
         "album": { "type": "string", "maxLength": 140 },
@@ -58,7 +58,7 @@
       "description": "Personal playlist owned by a single signed-in user.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
         "description": { "type": "string", "maxLength": 300 },
@@ -74,7 +74,7 @@
       "description": "Track bookmarked as liked by a single signed-in user.",
       "type": "object",
       "properties": {
-        "trackId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "createdAt": { "type": "number" }
       },
@@ -85,8 +85,8 @@
       "description": "Admin-only listener record containing email PII.",
       "type": "object",
       "properties": {
-        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200, "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$" },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
         "note": { "type": "string", "maxLength": 160 },
         "role": { "type": "string", "enum": ["admin", "listener"] },
@@ -103,7 +103,7 @@
       "properties": {
         "driveFolderName": { "type": "string", "maxLength": 120 },
         "contactName": { "type": "string", "maxLength": 120 },
-        "contactWhatsapp": { "type": "string", "maxLength": 40 },
+        "contactWhatsapp": { "type": "string", "maxLength": 40, "pattern": "^[0-9+\\-()\\s]*$" },
         "contactInstagram": { "type": "string", "maxLength": 80 },
         "contactLink": { "type": "string", "maxLength": 500 },
         "missingFolderMessage": { "type": "string", "maxLength": 500 },

@@ -16,9 +16,12 @@ import {
 } from 'lucide-react';
 import { createSafeId, truncate } from '../lib/covers';
 import {
+  createCloudMember,
   deleteCloudMember,
+  fetchAccessListPage,
   saveAppSettings,
-  saveCloudMember,
+  updateCloudMember,
+  type FirestoreCursor,
 } from '../lib/cloudDb';
 import { TARGET_DRIVE_FOLDER_NAME } from '../lib/driveLibrary';
 import type {
@@ -33,9 +36,9 @@ interface AdminPanelProps {
   tab: 'upload' | 'access';
   onTabChange: (tab: 'upload' | 'access') => void;
   settings: AppSettings;
+  onSettingsSaved: (next: AppSettings) => void;
   folders: MusicFolder[];
   tracks: MusicTrack[];
-  members: LocalMember[];
   scanningDrive: boolean;
   onRescanDrive: () => void;
   onNotify: (message: string) => void;
@@ -47,9 +50,9 @@ export function AdminPanel({
   tab,
   onTabChange,
   settings,
+  onSettingsSaved,
   folders,
   tracks,
-  members,
   scanningDrive,
   onRescanDrive,
   onNotify,
@@ -68,7 +71,12 @@ export function AdminPanel({
   const [savingSettings, setSavingSettings] = useState(false);
   const [settingsError, setSettingsError] = useState<string | null>(null);
 
-  // Access list state
+  // Access list state (loaded lazily & paginated only when opening "Acesso")
+  const [members, setMembers] = useState<LocalMember[]>([]);
+  const [membersCursor, setMembersCursor] = useState<FirestoreCursor>(null);
+  const [membersHasMore, setMembersHasMore] = useState(false);
+  const [membersLoaded, setMembersLoaded] = useState(false);
+  const [membersLoading, setMembersLoading] = useState(false);
   const [memberName, setMemberName] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
   const [memberNote, setMemberNote] = useState('');
@@ -82,6 +90,29 @@ export function AdminPanel({
     setContactLink(settings.contactLink);
     setMissingFolderMessage(settings.missingFolderMessage);
   }, [settings]);
+
+  const loadMembersPage = async (reset = false) => {
+    setMembersLoading(true);
+    setMemberError(null);
+    try {
+      const page = await fetchAccessListPage(reset ? null : membersCursor);
+      setMembers((prev) => (reset ? page.items : [...prev, ...page.items]));
+      setMembersCursor(page.lastCursor);
+      setMembersHasMore(page.hasMore);
+      setMembersLoaded(true);
+    } catch {
+      setMemberError('Não foi possível carregar a lista de clientes agora.');
+    } finally {
+      setMembersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (tab === 'access' && !membersLoaded && !membersLoading) {
+      void loadMembersPage(true);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab, membersLoaded]);
 
   const activeFolderName = (settings.driveFolderName || '').trim() || TARGET_DRIVE_FOLDER_NAME;
   const approvedCount = members.filter((m) => m.status === 'approved').length;
@@ -99,7 +130,7 @@ export function AdminPanel({
 
     setSavingSettings(true);
     try {
-      await saveAppSettings({
+      const saved = await saveAppSettings({
         driveFolderName: cleanFolder,
         contactName,
         contactWhatsapp,
@@ -107,6 +138,7 @@ export function AdminPanel({
         contactLink: trimmedLink,
         missingFolderMessage,
       });
+      onSettingsSaved(saved);
       setDriveFolderName(cleanFolder);
       onNotify(
         cleanFolder !== activeFolderName
@@ -128,37 +160,44 @@ export function AdminPanel({
     setMemberError(null);
     const email = memberEmail.trim().toLowerCase();
     const displayName = memberName.trim() || email.split('@')[0] || 'Ouvinte';
-    if (!email || !email.includes('@')) {
+    if (!email || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
       setMemberError('Informe um e-mail válido.');
       return;
     }
 
-    const now = Date.now();
     const existing = members.find((m) => m.email.toLowerCase() === email);
-    const record: LocalMember = existing
-      ? {
-          ...existing,
-          displayName: truncate(displayName, 120),
-          note: truncate(memberNote.trim(), 160),
-          updatedAt: now,
-        }
-      : {
+    try {
+      if (existing) {
+        const nextDisplay = truncate(displayName, 120);
+        const nextNote = truncate(memberNote.trim(), 160);
+        await updateCloudMember(existing.id, {
+          displayName: nextDisplay,
+          note: nextNote,
+          status: existing.status,
+        });
+        setMembers((prev) =>
+          prev.map((m) =>
+            m.id === existing.id
+              ? { ...m, displayName: nextDisplay, note: nextNote, updatedAt: Date.now() }
+              : m
+          )
+        );
+        onNotify(`${nextDisplay} atualizado na lista de ouvintes.`);
+      } else {
+        const created = await createCloudMember({
           id: createSafeId('mem'),
           email: truncate(email, 200),
           displayName: truncate(displayName, 120),
           note: truncate(memberNote.trim(), 160),
           role: 'listener',
           status: 'approved',
-          createdAt: now,
-          updatedAt: now,
-        };
-
-    try {
-      await saveCloudMember(record);
+        });
+        setMembers((prev) => [created, ...prev]);
+        onNotify(`${created.displayName} salvo na lista de ouvintes.`);
+      }
       setMemberName('');
       setMemberEmail('');
       setMemberNote('');
-      onNotify(`${record.displayName} salvo na lista de ouvintes.`);
     } catch {
       setMemberError('Não foi possível salvar este e-mail agora.');
     }
@@ -166,7 +205,10 @@ export function AdminPanel({
 
   const handleMemberStatus = async (member: LocalMember, status: AccessStatus) => {
     try {
-      await saveCloudMember({ ...member, status, updatedAt: Date.now() });
+      await updateCloudMember(member.id, { status });
+      setMembers((prev) =>
+        prev.map((m) => (m.id === member.id ? { ...m, status, updatedAt: Date.now() } : m))
+      );
       onNotify(
         status === 'approved'
           ? `Acesso liberado para ${member.displayName}.`
@@ -180,6 +222,7 @@ export function AdminPanel({
   const handleDeleteMember = async (member: LocalMember) => {
     try {
       await deleteCloudMember(member.id);
+      setMembers((prev) => prev.filter((m) => m.id !== member.id));
       onNotify(`${member.displayName} removido da lista.`);
     } catch {
       onNotify('Falha ao remover da lista.');
@@ -449,11 +492,22 @@ export function AdminPanel({
           </div>
 
           <section className="space-y-3">
-            <div>
-              <h2 className="text-base font-semibold text-white">Lista de clientes</h2>
-              <p className="text-xs text-[#A1A1AA] mt-0.5">
-                Controle pessoal dos e-mails que já adquiriram a pasta “{activeFolderName}”.
-              </p>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-semibold text-white">Lista de clientes</h2>
+                <p className="text-xs text-[#A1A1AA] mt-0.5">
+                  Controle pessoal dos e-mails que já adquiriram a pasta “{activeFolderName}”.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={membersLoading}
+                onClick={() => void loadMembersPage(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/8 hover:bg-white/14 text-xs text-[#E4E4E7] cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${membersLoading ? 'animate-spin' : ''}`} />
+                Atualizar
+              </button>
             </div>
 
             <form
@@ -495,7 +549,9 @@ export function AdminPanel({
             {memberError && <p className="text-xs text-red-400">{memberError}</p>}
 
             <div className="border-t border-white/8 divide-y divide-white/[0.06]">
-              {members.length === 0 ? (
+              {membersLoading && members.length === 0 ? (
+                <p className="py-8 text-sm text-[#71717A]">Carregando clientes...</p>
+              ) : members.length === 0 ? (
                 <p className="py-8 text-sm text-[#71717A]">
                   Nenhum cliente cadastrado ainda.
                 </p>
@@ -562,6 +618,20 @@ export function AdminPanel({
                 ))
               )}
             </div>
+
+            {membersHasMore && (
+              <div className="flex justify-center pt-2">
+                <button
+                  type="button"
+                  disabled={membersLoading}
+                  onClick={() => void loadMembersPage(false)}
+                  className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-white/8 hover:bg-white/14 text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                >
+                  {membersLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  {membersLoading ? 'Carregando...' : 'Carregar mais clientes'}
+                </button>
+              </div>
+            )}
           </section>
         </div>
       )}

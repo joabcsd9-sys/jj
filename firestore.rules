@@ -7,22 +7,32 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function isAdmin() {
-      return isSignedIn()
-        && request.auth.token.email_verified == true
-        && request.auth.token.email == 'joabcsd9@gmail.com';
+      return isVerified() && request.auth.token.email == 'joabcsd9@gmail.com';
     }
 
     function isOwner(userId) {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
     function isValidId(id) {
-      return id is string && id.size() >= 1 && id.size() <= 80 && id.matches('^[a-zA-Z0-9_\\-]+$');
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidCoverKey(k) {
       return k is string && k in ['vinyl', 'acoustic', 'night', 'synth', 'liked'];
+    }
+
+    function isValidTimestampOrLegacyMs(value) {
+      return value is timestamp || (value is number && value >= 0);
     }
 
     function isValidHttpsUrl(url) {
@@ -65,14 +75,14 @@ service cloud.firestore {
       && isValidOptionalUrl(data, 'coverUrl')
       && isValidOptionalDataImageUrl(data, 'coverDataUrl')
       && isValidOptionalString(data, 'coverPath', 240)
-      && isValidOptionalString(data, 'coverTrackId', 80)
+      && isValidOptionalString(data, 'coverTrackId', 128)
       && isValidOptionalString(data, 'driveFolderId', 120)
       && data.trackCount is number && data.trackCount >= 0 && data.trackCount <= 50000
       && data.totalDuration is number && data.totalDuration >= 0 && data.totalDuration <= 100000000
       && data.visibility == 'shared'
       && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
-      && data.createdAt is number && data.createdAt >= 0
-      && data.updatedAt is number && data.updatedAt >= 0;
+      && isValidTimestampOrLegacyMs(data.createdAt)
+      && isValidTimestampOrLegacyMs(data.updatedAt);
     }
 
     function hasValidTrackSource(data) {
@@ -127,7 +137,7 @@ service cloud.firestore {
       && data.hasCover is bool
       && data.visibility == 'shared'
       && data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128
-      && data.createdAt is number && data.createdAt >= 0;
+      && isValidTimestampOrLegacyMs(data.createdAt);
     }
 
     function isValidPlaylist(data, playlistId, userId) {
@@ -145,9 +155,19 @@ service cloud.firestore {
       && isValidCoverKey(data.coverKey)
       && data.trackIds is list
       && data.trackIds.size() <= 100
-      && (data.trackIds.size() == 0 || (data.trackIds[0] is string && data.trackIds[0].size() <= 80))
-      && data.createdAt is number && data.createdAt >= 0
-      && data.updatedAt is number && data.updatedAt >= 0;
+      && (
+        data.trackIds.size() == 0
+        || (
+          data.trackIds[0] is string
+          && data.trackIds[0].size() >= 1
+          && data.trackIds[0].size() <= 128
+          && data.trackIds[data.trackIds.size() - 1] is string
+          && data.trackIds[data.trackIds.size() - 1].size() >= 1
+          && data.trackIds[data.trackIds.size() - 1].size() <= 128
+        )
+      )
+      && isValidTimestampOrLegacyMs(data.createdAt)
+      && isValidTimestampOrLegacyMs(data.updatedAt);
     }
 
     function isValidLike(data, trackId, userId) {
@@ -156,7 +176,7 @@ service cloud.firestore {
       && data.trackId == trackId
       && isValidId(data.trackId)
       && data.ownerUid == userId
-      && data.createdAt is number && data.createdAt >= 0;
+      && isValidTimestampOrLegacyMs(data.createdAt);
     }
 
     function isValidAccessMember(data, memberId) {
@@ -164,103 +184,16 @@ service cloud.firestore {
       && data.keys().hasOnly(['id', 'email', 'displayName', 'note', 'role', 'status', 'createdAt', 'updatedAt'])
       && data.id == memberId
       && isValidId(data.id)
-      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.email is string
+      && data.email.size() >= 3
+      && data.email.size() <= 200
+      && data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')
       && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
       && data.note is string && data.note.size() <= 160
       && data.role in ['admin', 'listener']
       && data.status in ['pending', 'approved', 'revoked']
-      && data.createdAt is number && data.createdAt >= 0
-      && data.updatedAt is number && data.updatedAt >= 0;
-    }
-
-    // Shared music folders: readable by all signed-in accounts, writable only by admin
-    match /folders/{folderId} {
-      allow get: if isSignedIn() && isValidId(folderId);
-      allow list: if isSignedIn() && resource.data.visibility == 'shared';
-      allow create: if isAdmin()
-        && isValidId(folderId)
-        && isValidFolder(request.resource.data, folderId)
-        && request.resource.data.createdByUid == request.auth.uid;
-      allow update: if isAdmin()
-        && isValidId(folderId)
-        && isValidFolder(request.resource.data, folderId)
-        && request.resource.data.createdByUid == resource.data.createdByUid
-        && request.resource.data.id == resource.data.id
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'description', 'coverKey', 'coverUrl', 'coverDataUrl', 'coverPath',
-          'coverTrackId', 'driveFolderId', 'trackCount', 'totalDuration', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isValidId(folderId);
-    }
-
-    // Shared audio tracks: readable by all signed-in accounts, writable only by admin
-    match /tracks/{trackId} {
-      allow get: if isSignedIn() && isValidId(trackId);
-      allow list: if isSignedIn() && resource.data.visibility == 'shared';
-      allow create: if isAdmin()
-        && isValidId(trackId)
-        && isValidTrack(request.resource.data, trackId)
-        && request.resource.data.uploadedByUid == request.auth.uid
-        && exists(/databases/$(database)/documents/folders/$(request.resource.data.folderId));
-      allow update: if isAdmin()
-        && isValidId(trackId)
-        && isValidTrack(request.resource.data, trackId)
-        && request.resource.data.uploadedByUid == resource.data.uploadedByUid
-        && request.resource.data.id == resource.data.id
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'title', 'artist', 'album', 'trackNumber', 'coverUrl', 'coverDataUrl', 'coverPath', 'hasCover'
-        ]);
-      allow delete: if isAdmin() && isValidId(trackId);
-    }
-
-    // Private per-user playlists
-    match /users/{userId}/playlists/{playlistId} {
-      allow get: if isOwner(userId) && isValidId(playlistId);
-      allow list: if isOwner(userId) && resource.data.ownerUid == userId;
-      allow create: if isOwner(userId)
-        && isValidId(playlistId)
-        && isValidPlaylist(request.resource.data, playlistId, userId);
-      allow update: if isOwner(userId)
-        && isValidId(playlistId)
-        && isValidPlaylist(request.resource.data, playlistId, userId)
-        && request.resource.data.ownerUid == resource.data.ownerUid
-        && request.resource.data.id == resource.data.id
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'name', 'description', 'coverKey', 'trackIds', 'updatedAt'
-        ]);
-      allow delete: if isOwner(userId) && isValidId(playlistId);
-    }
-
-    // Private per-user liked tracks
-    match /users/{userId}/likes/{trackId} {
-      allow get: if isOwner(userId) && isValidId(trackId);
-      allow list: if isOwner(userId) && resource.data.ownerUid == userId;
-      allow create: if isOwner(userId)
-        && isValidId(trackId)
-        && isValidLike(request.resource.data, trackId, userId);
-      allow update: if false;
-      allow delete: if isOwner(userId) && isValidId(trackId);
-    }
-
-    // Admin-only access list (contains listener email PII)
-    match /accessList/{memberId} {
-      allow get: if isAdmin() && isValidId(memberId);
-      allow list: if isAdmin();
-      allow create: if isAdmin()
-        && isValidId(memberId)
-        && isValidAccessMember(request.resource.data, memberId);
-      allow update: if isAdmin()
-        && isValidId(memberId)
-        && isValidAccessMember(request.resource.data, memberId)
-        && request.resource.data.id == resource.data.id
-        && request.resource.data.createdAt == resource.data.createdAt
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-          'displayName', 'note', 'status', 'updatedAt'
-        ]);
-      allow delete: if isAdmin() && isValidId(memberId);
+      && isValidTimestampOrLegacyMs(data.createdAt)
+      && isValidTimestampOrLegacyMs(data.updatedAt);
     }
 
     function isValidAppSettings(data) {
@@ -274,22 +207,141 @@ service cloud.firestore {
       ])
       && isValidOptionalString(data, 'driveFolderName', 120)
       && data.contactName is string && data.contactName.size() <= 120
-      && data.contactWhatsapp is string && data.contactWhatsapp.size() <= 40
+      && data.contactWhatsapp is string && data.contactWhatsapp.size() <= 40 && data.contactWhatsapp.matches('^[0-9+\\-()\\s]*$')
       && data.contactInstagram is string && data.contactInstagram.size() <= 80
       && (data.contactLink == '' || (data.contactLink is string && data.contactLink.size() <= 500 && data.contactLink.matches('^https://.*$')))
       && data.missingFolderMessage is string && data.missingFolderMessage.size() <= 500
-      && data.updatedAt is number && data.updatedAt >= 0;
+      && isValidTimestampOrLegacyMs(data.updatedAt);
     }
 
-    // Contact details and configured Drive folder name
+    // Shared music catalog folders: only shared docs readable by signed-in users, writable only by admin
+    match /folders/{folderId} {
+      allow get: if isSignedIn() && isValidId(folderId)
+        && (resource == null || resource.data.visibility == 'shared' || isAdmin());
+      allow list: if isSignedIn() && resource.data.visibility == 'shared';
+      allow create: if isAdmin()
+        && isValidId(folderId)
+        && isValidFolder(request.resource.data, folderId)
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(folderId)
+        && isValidFolder(request.resource.data, folderId)
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'description', 'coverKey', 'coverUrl', 'coverDataUrl', 'coverPath',
+          'coverTrackId', 'driveFolderId', 'trackCount', 'totalDuration', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(folderId);
+    }
+
+    // Shared music catalog tracks: only shared docs readable by signed-in users, writable only by admin
+    match /tracks/{trackId} {
+      allow get: if isSignedIn() && isValidId(trackId)
+        && (resource == null || resource.data.visibility == 'shared' || isAdmin());
+      allow list: if isSignedIn() && resource.data.visibility == 'shared';
+      allow create: if isAdmin()
+        && isValidId(trackId)
+        && isValidTrack(request.resource.data, trackId)
+        && request.resource.data.uploadedByUid == request.auth.uid
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/folders/$(request.resource.data.folderId));
+      allow update: if isAdmin()
+        && isValidId(trackId)
+        && isValidTrack(request.resource.data, trackId)
+        && request.resource.data.uploadedByUid == resource.data.uploadedByUid
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'artist', 'album', 'trackNumber', 'coverUrl', 'coverDataUrl', 'coverPath', 'hasCover'
+        ]);
+      allow delete: if isAdmin() && isValidId(trackId);
+    }
+
+    // Private per-user playlists: strictly scoped to the owning verified user
+    match /users/{userId}/playlists/{playlistId} {
+      allow get: if isOwner(userId) && isValidId(playlistId);
+      allow list: if isOwner(userId);
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(playlistId)
+        && isValidPlaylist(request.resource.data, playlistId, userId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(playlistId)
+        && isValidPlaylist(request.resource.data, playlistId, userId)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          // Action: Edit playlist metadata
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'name', 'description', 'coverKey', 'updatedAt'
+          ])
+          // Action: Update track list
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'trackIds', 'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId) && isValidId(playlistId);
+    }
+
+    // Private per-user liked tracks: strictly scoped to the owning verified user
+    match /users/{userId}/likes/{trackId} {
+      allow get: if isOwner(userId) && isValidId(trackId);
+      allow list: if isOwner(userId);
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(trackId)
+        && isValidLike(request.resource.data, trackId, userId)
+        && request.resource.data.createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerifiedOwner(userId) && isValidId(trackId);
+    }
+
+    // Admin-only access list (contains listener email PII)
+    match /accessList/{memberId} {
+      allow get: if isAdmin() && isValidId(memberId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(memberId)
+        && isValidAccessMember(request.resource.data, memberId)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(memberId)
+        && isValidAccessMember(request.resource.data, memberId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          // Action: Change status
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'updatedAt'
+          ])
+          // Action: Update profile details
+          || request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'displayName', 'note', 'status', 'updatedAt'
+          ])
+        );
+      allow delete: if isAdmin() && isValidId(memberId);
+    }
+
+    // Contact details and configured Drive root folder name (signed-in read, admin write)
     match /settings/app {
       allow get: if isSignedIn();
       allow list: if false;
-      allow create, update: if isAdmin() && isValidAppSettings(request.resource.data);
+      allow create, update: if isAdmin()
+        && isValidAppSettings(request.resource.data)
+        && request.resource.data.updatedAt == request.time;
       allow delete: if false;
     }
 
-    // Connection test probe
+    // Connection test probe (signed-in only)
     match /test/connection {
       allow get: if isSignedIn();
       allow list, create, update, delete: if false;

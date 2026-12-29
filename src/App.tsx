@@ -19,16 +19,19 @@ import {
 } from 'lucide-react';
 import { testFirestoreConnection } from './lib/firebase';
 import {
+  addTrackToCloudPlaylist,
+  createCloudPlaylist,
   DEFAULT_APP_SETTINGS,
   deleteCloudPlaylist,
   deleteCloudTrack,
-  saveCloudPlaylist,
+  fetchAppSettings,
+  fetchUserLikesPage,
+  fetchUserPlaylistsPage,
   setCloudTrackLiked,
-  subscribeAccessList,
-  subscribeAppSettings,
-  subscribeUserLikes,
   subscribeUserPlaylists,
   updateCloudFolder,
+  updateCloudPlaylistMetadata,
+  type FirestoreCursor,
 } from './lib/cloudDb';
 import {
   clearInMemoryAccessToken,
@@ -105,8 +108,13 @@ function MscplayApp() {
   const [folders, setFolders] = useState<MusicFolder[]>([]);
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [playlistsCursor, setPlaylistsCursor] = useState<FirestoreCursor>(null);
+  const [playlistsHasMore, setPlaylistsHasMore] = useState(false);
+  const [loadingMorePlaylists, setLoadingMorePlaylists] = useState(false);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
-  const [members, setMembers] = useState<LocalMember[]>([]);
+  const [likesCursor, setLikesCursor] = useState<FirestoreCursor>(null);
+  const [likesHasMore, setLikesHasMore] = useState(false);
+  const [loadingMoreLikes, setLoadingMoreLikes] = useState(false);
   const [appSettings, setAppSettings] = useState<AppSettings>(DEFAULT_APP_SETTINGS);
   const [loadingLibrary, setLoadingLibrary] = useState(false);
   const targetFolderName =
@@ -141,10 +149,6 @@ function MscplayApp() {
   }, []);
 
   useEffect(() => {
-    void testFirestoreConnection();
-  }, []);
-
-  useEffect(() => {
     const unsubscribe = initGoogleAuth((profile) => {
       setGoogleUser(profile);
       setAuthReady(true);
@@ -159,25 +163,47 @@ function MscplayApp() {
     };
   }, []);
 
-  // Subscribe to Firestore personal playlists, likes, and admin contact info
+  // Load Firestore personal playlists (paginated live head), likes (paginated one-time), & settings (one-time)
   const activeUid = googleUser?.uid || null;
   useEffect(() => {
     if (!authReady || !activeUid) {
       setPlaylists([]);
+      setPlaylistsCursor(null);
+      setPlaylistsHasMore(false);
       setLikedIds(new Set());
-      setMembers([]);
+      setLikesCursor(null);
+      setLikesHasMore(false);
       setAppSettings(DEFAULT_APP_SETTINGS);
       return;
     }
 
-    const unsubPlaylists = subscribeUserPlaylists(activeUid, setPlaylists);
-    const unsubLikes = subscribeUserLikes(activeUid, (ids) => setLikedIds(new Set(ids)));
-    const unsubSettings = subscribeAppSettings(setAppSettings);
+    let cancelled = false;
+    void testFirestoreConnection();
+
+    const unsubPlaylists = subscribeUserPlaylists(activeUid, (firstPage, meta) => {
+      setPlaylists((prev) => {
+        const firstIds = new Set(firstPage.map((p) => p.id));
+        const older = prev.filter((p) => !firstIds.has(p.id));
+        return [...firstPage, ...older];
+      });
+      setPlaylistsCursor((prev) => prev || meta.lastCursor);
+      setPlaylistsHasMore((prev) => (prev ? true : meta.hasMore));
+    });
+
+    void fetchUserLikesPage(activeUid).then((page) => {
+      if (cancelled) return;
+      setLikedIds(new Set(page.items));
+      setLikesCursor(page.lastCursor);
+      setLikesHasMore(page.hasMore);
+    }).catch(() => {});
+
+    void fetchAppSettings().then((settings) => {
+      if (!cancelled) setAppSettings(settings);
+    });
 
     return () => {
+      cancelled = true;
       unsubPlaylists();
-      unsubLikes();
-      unsubSettings();
     };
   }, [authReady, activeUid]);
 
@@ -247,14 +273,17 @@ function MscplayApp() {
     };
   }, [authReady, activeUid, driveToken, targetFolderName, scanNonce]);
 
-  // Admin-only access list subscription
+  // Refresh appSettings when retrying a missing Drive folder
   useEffect(() => {
-    if (!authReady || !isAdmin) {
-      setMembers([]);
-      return;
-    }
-    return subscribeAccessList(setMembers);
-  }, [authReady, isAdmin]);
+    if (!authReady || !activeUid || scanNonce === 0) return;
+    let cancelled = false;
+    void fetchAppSettings().then((settings) => {
+      if (!cancelled) setAppSettings(settings);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, activeUid, scanNonce]);
 
   // Shortcut '/' opens Search view
   useEffect(() => {
@@ -525,13 +554,62 @@ function MscplayApp() {
     void loadLocalAudioForTrack(prev);
   }, [currentTrack, queue, loadLocalAudioForTrack]);
 
+  const handleLoadMoreLikes = useCallback(async () => {
+    if (!activeUid || !likesHasMore || loadingMoreLikes) return;
+    setLoadingMoreLikes(true);
+    try {
+      const page = await fetchUserLikesPage(activeUid, likesCursor);
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        for (const id of page.items) next.add(id);
+        return next;
+      });
+      setLikesCursor(page.lastCursor);
+      setLikesHasMore(page.hasMore);
+    } finally {
+      setLoadingMoreLikes(false);
+    }
+  }, [activeUid, likesCursor, likesHasMore, loadingMoreLikes]);
+
+  const handleLoadMorePlaylists = useCallback(async () => {
+    if (!activeUid || !playlistsHasMore || loadingMorePlaylists) return;
+    setLoadingMorePlaylists(true);
+    try {
+      const page = await fetchUserPlaylistsPage(activeUid, playlistsCursor);
+      setPlaylists((prev) => {
+        const existing = new Set(prev.map((p) => p.id));
+        return [...prev, ...page.items.filter((p) => !existing.has(p.id))];
+      });
+      setPlaylistsCursor(page.lastCursor);
+      setPlaylistsHasMore(page.hasMore);
+    } finally {
+      setLoadingMorePlaylists(false);
+    }
+  }, [activeUid, playlistsCursor, playlistsHasMore, loadingMorePlaylists]);
+
   const handleToggleLike = useCallback(
     async (trackId: string) => {
       if (!activeUid) return;
       const nextLiked = !likedIds.has(trackId);
-      await setCloudTrackLiked(activeUid, trackId, nextLiked);
+      setLikedIds((prev) => {
+        const next = new Set(prev);
+        if (nextLiked) next.add(trackId);
+        else next.delete(trackId);
+        return next;
+      });
+      try {
+        await setCloudTrackLiked(activeUid, trackId, nextLiked);
+      } catch {
+        setLikedIds((prev) => {
+          const reverted = new Set(prev);
+          if (nextLiked) reverted.delete(trackId);
+          else reverted.add(trackId);
+          return reverted;
+        });
+        notify('Não foi possível atualizar suas curtidas agora.');
+      }
     },
-    [activeUid, likedIds]
+    [activeUid, likedIds, notify]
   );
 
   const handleAddToQueue = useCallback(
@@ -558,12 +636,7 @@ function MscplayApp() {
         notify(`Limite de ${MAX_PLAYLIST_TRACKS} músicas por playlist atingido.`);
         return;
       }
-      const updated: Playlist = {
-        ...pl,
-        trackIds: [...pl.trackIds, trackId],
-        updatedAt: Date.now(),
-      };
-      await saveCloudPlaylist(activeUid, updated);
+      await addTrackToCloudPlaylist(activeUid, playlistId, trackId);
       notify(`Adicionada à playlist "${pl.name}".`);
     },
     [activeUid, playlists, notify]
@@ -572,6 +645,10 @@ function MscplayApp() {
   const handleDeleteTrack = useCallback(
     async (track: MusicTrack) => {
       if (!isAdmin) return;
+      if (track.source === 'drive') {
+        notify('Músicas do Google Drive devem ser removidas diretamente na pasta do Drive.');
+        return;
+      }
       await deleteCloudTrack(track);
       if (currentTrack?.id === track.id) {
         clearPlayback();
@@ -587,19 +664,13 @@ function MscplayApp() {
     coverKey: CoverKey;
   }) => {
     if (!activeUid) return;
-    const now = Date.now();
-    const pl: Playlist = {
+    const created = await createCloudPlaylist(activeUid, {
       id: createSafeId('pls'),
-      ownerUid: activeUid,
       name: data.name,
       description: data.description,
       coverKey: data.coverKey,
-      trackIds: [],
-      createdAt: now,
-      updatedAt: now,
-    };
-    await saveCloudPlaylist(activeUid, pl);
-    setView({ type: 'playlist', playlistId: pl.id });
+    });
+    setView({ type: 'playlist', playlistId: created.id });
     notify(`Playlist "${data.name}" criada.`);
   };
 
@@ -609,6 +680,10 @@ function MscplayApp() {
     coverKey: CoverKey;
   }) => {
     if (!isAdmin || !editingFolder) return;
+    if (editingFolder.driveFolderId) {
+      notify('Pastas do Google Drive devem ser renomeadas diretamente no Google Drive.');
+      return;
+    }
     await updateCloudFolder(editingFolder.id, {
       name: data.name,
       description: data.description,
@@ -623,12 +698,10 @@ function MscplayApp() {
     coverKey: CoverKey;
   }) => {
     if (!activeUid || !editingPlaylist) return;
-    await saveCloudPlaylist(activeUid, {
-      ...editingPlaylist,
+    await updateCloudPlaylistMetadata(activeUid, editingPlaylist.id, {
       name: data.name,
       description: data.description,
       coverKey: data.coverKey,
-      updatedAt: Date.now(),
     });
     notify('Playlist atualizada.');
   };
@@ -636,6 +709,7 @@ function MscplayApp() {
   const handleDeletePlaylist = async (pl: Playlist) => {
     if (!activeUid) return;
     await deleteCloudPlaylist(activeUid, pl.id);
+    setPlaylists((prev) => prev.filter((item) => item.id !== pl.id));
     setView({ type: 'library' });
     notify(`Playlist "${pl.name}" excluída.`);
   };
@@ -1518,6 +1592,19 @@ function MscplayApp() {
                       );
                     })}
                 </div>
+
+                {playlistsHasMore && libraryFilter !== 'folders' && (
+                  <div className="flex justify-center pt-2">
+                    <button
+                      type="button"
+                      disabled={loadingMorePlaylists}
+                      onClick={() => void handleLoadMorePlaylists()}
+                      className="px-5 py-2 rounded-full bg-white/8 hover:bg-white/14 text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {loadingMorePlaylists ? 'Carregando...' : 'Carregar mais playlists'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1588,6 +1675,19 @@ function MscplayApp() {
                     onDeleteTrack={isAdmin ? handleDeleteTrack : undefined}
                     emptyMessage="Clique no coração ao lado de qualquer música para salvá-la aqui."
                   />
+
+                  {likesHasMore && (
+                    <div className="flex justify-center pt-2">
+                      <button
+                        type="button"
+                        disabled={loadingMoreLikes}
+                        onClick={() => void handleLoadMoreLikes()}
+                        className="px-5 py-2 rounded-full bg-white/8 hover:bg-white/14 text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                      >
+                        {loadingMoreLikes ? 'Carregando...' : 'Carregar mais curtidas'}
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             )}
@@ -1828,9 +1928,9 @@ function MscplayApp() {
                 tab={view.tab}
                 onTabChange={(nextTab) => setView({ type: 'admin', tab: nextTab })}
                 settings={appSettings}
+                onSettingsSaved={setAppSettings}
                 folders={folders}
                 tracks={tracks}
-                members={members}
                 scanningDrive={driveStatus === 'checking'}
                 onRescanDrive={() => setScanNonce((n) => n + 1)}
                 onNotify={notify}
