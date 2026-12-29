@@ -53,6 +53,7 @@ import {
 import {
   clearDriveLibraryCache,
   DriveAuthError,
+  extractDriveTrackCoverFromBlob,
   fetchDriveTrackCoverLazy,
   findAtualizacaoFolder,
   loadDriveAudioObjectUrl,
@@ -333,19 +334,42 @@ function MscplayApp() {
         });
         if (cancelled) return;
         driveRootRef.current = { id: snapshot.rootFolderId, name: snapshot.rootFolderName };
-        setFolders(snapshot.folders);
-        setTracks(snapshot.tracks);
+        // Preserve already-extracted original covers across rescans
+        const prevCoverByFile = new Map<string, string>();
+        const prevCoverByFolder = new Map<string, { url: string; trackId?: string }>();
+        setTracks((prevTracks) => {
+          for (const pt of prevTracks) {
+            if (pt.driveFileId && pt.coverDataUrl) {
+              prevCoverByFile.set(pt.driveFileId, pt.coverDataUrl);
+            }
+          }
+          return snapshot.tracks.map((t) => {
+            const savedCover = t.driveFileId ? prevCoverByFile.get(t.driveFileId) : undefined;
+            return savedCover && !t.coverDataUrl
+              ? { ...t, coverDataUrl: savedCover, hasCover: true }
+              : t;
+          });
+        });
+        setFolders((prevFolders) => {
+          for (const pf of prevFolders) {
+            if (pf.driveFolderId && pf.coverDataUrl) {
+              prevCoverByFolder.set(pf.driveFolderId, {
+                url: pf.coverDataUrl,
+                trackId: pf.coverTrackId,
+              });
+            }
+          }
+          return snapshot.folders.map((f) => {
+            const saved = f.driveFolderId ? prevCoverByFolder.get(f.driveFolderId) : undefined;
+            return saved && !f.coverDataUrl
+              ? { ...f, coverDataUrl: saved.url, hasCover: true, coverTrackId: saved.trackId }
+              : f;
+          });
+        });
         setHasCachedLibrary(true);
         setLastScannedAt(Date.now());
         setDriveStatus('ready');
-        void saveCachedDriveLibrary({
-          uid: activeUid,
-          targetFolderName,
-          rootFolderId: snapshot.rootFolderId,
-          rootFolderName: snapshot.rootFolderName,
-          folders: snapshot.folders,
-          tracks: snapshot.tracks,
-        });
+        // Note: debounced save effect below persists the merged folders/tracks (with preserved covers) to IndexedDB
         if (keepVisible) {
           notify(`Pastas atualizadas: ${snapshot.folders.length} pastas · ${snapshot.tracks.length} músicas.`);
         }
@@ -400,6 +424,7 @@ function MscplayApp() {
 
   // Automatically extract original embedded cover art from Drive audio files so
   // every playlist, folder, artist, and track displays its real cover art without needing to play first.
+  const openFolderId = view.type === 'folder' ? view.folderId : null;
   useEffect(() => {
     if (!authReady || !activeUid || !driveToken || tracks.length === 0) return;
 
@@ -412,15 +437,22 @@ function MscplayApp() {
     );
     if (tracksNeedingCover.length === 0) return;
 
-    // Prioritize first 2 tracks of each folder without a cover so playlist/folder cards populate first
+    // 1. Tracks inside the currently opened folder load immediately first
+    // 2. First 2 tracks of each folder without a cover load next so cards populate fast
+    // 3. Remaining tracks load afterwards
     const folderHasCover = new Set(
       folders.filter((f) => Boolean(f.coverDataUrl || f.coverUrl)).map((f) => f.id)
     );
     const seenPerFolder = new Map<string, number>();
+    const activeFolderTracks: MusicTrack[] = [];
     const priorityTracks: MusicTrack[] = [];
     const restTracks: MusicTrack[] = [];
 
     for (const track of tracksNeedingCover) {
+      if (openFolderId && track.folderId === openFolderId) {
+        activeFolderTracks.push(track);
+        continue;
+      }
       const count = seenPerFolder.get(track.folderId) || 0;
       if (!folderHasCover.has(track.folderId) && count < 2) {
         priorityTracks.push(track);
@@ -430,22 +462,25 @@ function MscplayApp() {
       }
     }
 
-    const ordered = [...priorityTracks, ...restTracks];
+    const ordered = [...activeFolderTracks, ...priorityTracks, ...restTracks];
     const controller = new AbortController();
     let cancelled = false;
 
     const run = async () => {
-      const concurrency = 3;
+      const concurrency = 4;
       let cursor = 0;
 
       const worker = async () => {
         while (!cancelled && cursor < ordered.length) {
           const track = ordered[cursor++];
           if (!track?.driveFileId || coverCheckedRef.current.has(track.driveFileId)) continue;
-          coverCheckedRef.current.add(track.driveFileId);
 
           const meta = await fetchDriveTrackCoverLazy(driveToken, track, controller.signal);
-          if (cancelled || !meta?.coverDataUrl) continue;
+          if (cancelled || controller.signal.aborted) break;
+          if (meta) {
+            coverCheckedRef.current.add(track.driveFileId);
+          }
+          if (!meta?.coverDataUrl) continue;
 
           const dataUrl = meta.coverDataUrl;
           setTracks((prev) =>
@@ -476,9 +511,9 @@ function MscplayApp() {
       cancelled = true;
       controller.abort();
     };
-    // Intentionally keyed on library identity/count so individual cover updates don't cancel in-flight workers
+    // Intentionally keyed on library identity/count & open folder so individual cover updates don't cancel in-flight workers
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [authReady, activeUid, driveToken, folders.length, tracks.length]);
+  }, [authReady, activeUid, driveToken, folders.length, tracks.length, openFolderId, scanNonce]);
 
   // Refresh appSettings when retrying a missing Drive folder
   useEffect(() => {
@@ -691,37 +726,52 @@ function MscplayApp() {
 
       const controller = new AbortController();
       driveAbortRef.current = controller;
-      const objectUrl = await loadDriveAudioObjectUrl(token, track.driveFileId, controller.signal);
-      if (controller.signal.aborted) return;
-      setStreamUrl(objectUrl);
-
-      // Lazily read original embedded cover art & tags in the background
-      void fetchDriveTrackCoverLazy(token, track).then((meta) => {
-        if (!meta?.coverDataUrl) return;
+      const applyExtractedCover = (coverDataUrl: string) => {
         setTracks((prev) =>
           prev.map((t) =>
-            t.id === track.id
-              ? {
-                  ...t,
-                  coverDataUrl: meta.coverDataUrl || t.coverDataUrl,
-                  hasCover: true,
-                }
-              : t
+            t.id === track.id ? { ...t, coverDataUrl, hasCover: true } : t
           )
         );
         setCurrentTrack((prev) =>
-          prev && prev.id === track.id
-            ? { ...prev, coverDataUrl: meta.coverDataUrl || prev.coverDataUrl, hasCover: true }
-            : prev
+          prev && prev.id === track.id ? { ...prev, coverDataUrl, hasCover: true } : prev
         );
         setFolders((prev) =>
           prev.map((f) =>
             f.id === track.folderId && !f.coverDataUrl
-              ? { ...f, coverDataUrl: meta.coverDataUrl || f.coverDataUrl }
+              ? { ...f, coverDataUrl, hasCover: true, coverTrackId: track.id }
               : f
           )
         );
-      });
+      };
+
+      let extractedFromBlob = false;
+      const objectUrl = await loadDriveAudioObjectUrl(
+        token,
+        track.driveFileId,
+        controller.signal,
+        (blob) => {
+          if (track.coverDataUrl) return;
+          extractedFromBlob = true;
+          void extractDriveTrackCoverFromBlob(blob, track).then((meta) => {
+            if (meta?.coverDataUrl) {
+              if (track.driveFileId) coverCheckedRef.current.add(track.driveFileId);
+              applyExtractedCover(meta.coverDataUrl);
+            }
+          });
+        }
+      );
+      if (controller.signal.aborted) return;
+      setStreamUrl(objectUrl);
+
+      // If audio came from cache (blob callback didn't fire) and track still lacks a cover, fetch header
+      if (!extractedFromBlob && !track.coverDataUrl) {
+        void fetchDriveTrackCoverLazy(token, track).then((meta) => {
+          if (meta?.coverDataUrl) {
+            if (track.driveFileId) coverCheckedRef.current.add(track.driveFileId);
+            applyExtractedCover(meta.coverDataUrl);
+          }
+        });
+      }
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return;
       if (err instanceof DriveAuthError) {

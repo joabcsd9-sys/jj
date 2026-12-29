@@ -315,11 +315,26 @@ export async function scanAtualizacaoLibrary(
 const MAX_CACHED_AUDIO = 5;
 const audioBlobCache = new Map<string, string>();
 const coverDataCache = new Map<string, string | null>();
+const INITIAL_COVER_RANGE_BYTES = 524288; // 512 KB initial slice
+const MAX_COVER_RANGE_BYTES = 4 * 1024 * 1024; // Up to 4 MB for HD embedded covers
+
+function getExpectedId3TagEnd(bytes: Uint8Array): number | null {
+  if (bytes.length < 10) return null;
+  if (bytes[0] !== 0x49 || bytes[1] !== 0x44 || bytes[2] !== 0x33) return null;
+  const tagSize =
+    ((bytes[6] & 0x7f) << 21) |
+    ((bytes[7] & 0x7f) << 14) |
+    ((bytes[8] & 0x7f) << 7) |
+    (bytes[9] & 0x7f);
+  if (tagSize <= 0) return null;
+  return 10 + tagSize;
+}
 
 export async function loadDriveAudioObjectUrl(
   accessToken: string,
   fileId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onBlobLoaded?: (blob: Blob) => void
 ): Promise<string> {
   const existing = audioBlobCache.get(fileId);
   if (existing) {
@@ -344,6 +359,9 @@ export async function loadDriveAudioObjectUrl(
   }
 
   const blob = await res.blob();
+  if (onBlobLoaded) {
+    onBlobLoaded(blob);
+  }
   const objectUrl = URL.createObjectURL(blob);
 
   if (audioBlobCache.size >= MAX_CACHED_AUDIO) {
@@ -359,44 +377,23 @@ export async function loadDriveAudioObjectUrl(
 }
 
 /**
- * Lazily reads the first 384 KB of a Drive audio file to extract original
- * embedded album art (MP3/FLAC/M4A) and accurate ID3 tags when playing.
+ * Extracts original embedded album art directly from an already-downloaded audio Blob
+ * (zero extra network calls, handles large HD covers & trailing MP4/M4A atoms).
  */
-export async function fetchDriveTrackCoverLazy(
-  accessToken: string,
-  track: MusicTrack,
-  signal?: AbortSignal
+export async function extractDriveTrackCoverFromBlob(
+  blob: Blob,
+  track: MusicTrack
 ): Promise<{ coverDataUrl: string | null; title?: string; artist?: string; album?: string } | null> {
-  if (!track.driveFileId) return null;
-  if (coverDataCache.has(track.driveFileId)) {
-    return { coverDataUrl: coverDataCache.get(track.driveFileId) ?? null };
-  }
-
+  if (!blob || blob.size === 0) return null;
   try {
-    const maxBytes = 524288;
-    const end = Math.max(0, Math.min(maxBytes, track.fileSize || maxBytes) - 1);
-    const res = await fetch(
-      `${DRIVE_API_BASE}/files/${encodeURIComponent(track.driveFileId)}?alt=media`,
-      {
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          Range: `bytes=0-${end}`,
-        },
-        signal,
-      }
-    );
-    if (!res.ok && res.status !== 206) {
-      coverDataCache.set(track.driveFileId, null);
-      return null;
-    }
-
-    const blob = await res.blob();
-    const headerFile = new File([blob], track.fileName, {
+    const fullFile = new File([blob], track.fileName, {
       type: track.mimeType || blob.type || 'audio/mpeg',
     });
-    const tags = await extractAudioHeaderTags(headerFile);
-    const compact = tags.coverBlob ? await blobToCompactDataUrl(tags.coverBlob, 220, 0.75) : null;
-    coverDataCache.set(track.driveFileId, compact);
+    const tags = await extractAudioHeaderTags(fullFile);
+    const compact = tags.coverBlob ? await blobToCompactDataUrl(tags.coverBlob, 260, 0.78) : null;
+    if (track.driveFileId && compact) {
+      coverDataCache.set(track.driveFileId, compact);
+    }
     return {
       coverDataUrl: compact,
       title: tags.title,
@@ -404,7 +401,102 @@ export async function fetchDriveTrackCoverLazy(
       album: tags.album,
     };
   } catch {
-    coverDataCache.set(track.driveFileId, null);
+    return null;
+  }
+}
+
+/**
+ * Reads the embedded header of a Drive audio file (512 KB initial slice, automatically
+ * expanding up to 4 MB when the ID3v2 header declares a larger HD album cover).
+ * Does NOT cache null on AbortError or transient network errors.
+ */
+export async function fetchDriveTrackCoverLazy(
+  accessToken: string,
+  track: MusicTrack,
+  signal?: AbortSignal
+): Promise<{ coverDataUrl: string | null; title?: string; artist?: string; album?: string } | null> {
+  if (!track.driveFileId) return null;
+  const cached = coverDataCache.get(track.driveFileId);
+  if (typeof cached === 'string' && cached.length > 0) {
+    return { coverDataUrl: cached };
+  }
+  if (cached === null) {
+    return { coverDataUrl: null };
+  }
+
+  try {
+    const fileSize = track.fileSize && track.fileSize > 0 ? track.fileSize : 0;
+    const firstEnd = Math.max(0, Math.min(INITIAL_COVER_RANGE_BYTES, fileSize || INITIAL_COVER_RANGE_BYTES) - 1);
+    const firstRes = await fetch(
+      `${DRIVE_API_BASE}/files/${encodeURIComponent(track.driveFileId)}?alt=media`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Range: `bytes=0-${firstEnd}`,
+        },
+        signal,
+      }
+    );
+    if (firstRes.status === 401) throw new DriveAuthError();
+    if (!firstRes.ok && firstRes.status !== 206) {
+      if (firstRes.status === 404 || firstRes.status === 403) {
+        coverDataCache.set(track.driveFileId, null);
+      }
+      return null;
+    }
+
+    const firstChunk = new Uint8Array(await firstRes.arrayBuffer());
+    let headerBytes: Uint8Array<ArrayBuffer> = firstChunk;
+
+    // If the ID3v2 tag declares a larger embedded cover than the first 512 KB, fetch the rest (up to 4 MB)
+    const id3End = getExpectedId3TagEnd(firstChunk);
+    const targetEnd = id3End
+      ? Math.min(id3End, MAX_COVER_RANGE_BYTES, fileSize || MAX_COVER_RANGE_BYTES)
+      : 0;
+    if (targetEnd > firstChunk.length && firstRes.status === 206) {
+      const restRes = await fetch(
+        `${DRIVE_API_BASE}/files/${encodeURIComponent(track.driveFileId)}?alt=media`,
+        {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Range: `bytes=${firstChunk.length}-${targetEnd - 1}`,
+          },
+          signal,
+        }
+      );
+      if (restRes.ok || restRes.status === 206) {
+        const restChunk = new Uint8Array(await restRes.arrayBuffer());
+        const combinedBuffer = new ArrayBuffer(firstChunk.length + restChunk.length);
+        const combined = new Uint8Array(combinedBuffer);
+        combined.set(firstChunk, 0);
+        combined.set(restChunk, firstChunk.length);
+        headerBytes = combined;
+      }
+    }
+
+    const blob = new Blob([headerBytes], { type: track.mimeType || 'audio/mpeg' });
+    const headerFile = new File([blob], track.fileName, {
+      type: track.mimeType || 'audio/mpeg',
+    });
+    const tags = await extractAudioHeaderTags(headerFile);
+    const compact = tags.coverBlob ? await blobToCompactDataUrl(tags.coverBlob, 260, 0.78) : null;
+
+    // Only cache negative result if we actually read the full declared ID3 header
+    const truncated = Boolean(id3End && headerBytes.length < id3End && (!fileSize || headerBytes.length < fileSize));
+    if (compact || !truncated) {
+      coverDataCache.set(track.driveFileId, compact);
+    }
+
+    return {
+      coverDataUrl: compact,
+      title: tags.title,
+      artist: tags.artist,
+      album: tags.album,
+    };
+  } catch (err) {
+    // Do NOT poison cache on cancellation or transient failures
+    if (err instanceof DOMException && err.name === 'AbortError') return null;
+    if (err instanceof DriveAuthError) return null;
     return null;
   }
 }

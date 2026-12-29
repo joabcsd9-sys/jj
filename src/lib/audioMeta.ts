@@ -160,9 +160,8 @@ function parsePic22Frame(rawBytes: Uint8Array): { blob: Blob; pictureType: numbe
 }
 
 async function readId3v2Tags(file: File): Promise<Partial<ParsedAudioMeta>> {
-  if (!file.name.toLowerCase().endsWith('.mp3')) return {};
   try {
-    // First read 10-byte header to discover real tag size (handles big HD album covers)
+    // First read 10-byte header to check ID3 magic bytes and discover real tag size (handles big HD album covers)
     const headerBuf = await file.slice(0, 10).arrayBuffer();
     const headerView = new DataView(headerBuf);
     if (headerView.byteLength < 10) return {};
@@ -241,8 +240,15 @@ async function readId3v2Tags(file: File): Promise<Partial<ParsedAudioMeta>> {
         view.getUint8(offset + 3)
       );
       if (!/^[A-Z0-9]{4}$/.test(frameId)) break;
-      const rawFrameSize =
+      let rawFrameSize =
         version === 4 ? parseSynchsafe(view, offset + 4) : view.getUint32(offset + 4, false);
+      // Some tagging tools mistakenly write ID3v2.4 frame sizes as standard 32-bit big-endian ints
+      if (version === 4 && (rawFrameSize <= 0 || offset + 10 + rawFrameSize > limit)) {
+        const beSize = view.getUint32(offset + 4, false);
+        if (beSize > 0 && offset + 10 + beSize <= limit) {
+          rawFrameSize = beSize;
+        }
+      }
       const frameFlags2 = view.getUint8(offset + 9);
       const frameUnsync = globalUnsync || (version === 4 && (frameFlags2 & 0x02) !== 0);
       const dataLengthIndicator = version === 4 && (frameFlags2 & 0x01) !== 0 ? 4 : 0;
@@ -280,9 +286,10 @@ async function readId3v2Tags(file: File): Promise<Partial<ParsedAudioMeta>> {
 }
 
 async function readFlacMetadata(file: File): Promise<Partial<ParsedAudioMeta>> {
-  if (!file.name.toLowerCase().endsWith('.flac')) return {};
+  const lower = file.name.toLowerCase();
+  if (!lower.endsWith('.flac') && !file.type.includes('flac')) return {};
   try {
-    const maxRead = Math.min(file.size, 5 * 1024 * 1024);
+    const maxRead = Math.min(file.size, 6 * 1024 * 1024);
     const buf = await file.slice(0, maxRead).arrayBuffer();
     const view = new DataView(buf);
     if (view.byteLength < 8) return {};
@@ -419,9 +426,9 @@ function readMp4CoverAtom(view: DataView, start: number, end: number): Blob | nu
 
 async function readMp4Metadata(file: File): Promise<Partial<ParsedAudioMeta>> {
   const lower = file.name.toLowerCase();
-  if (!lower.endsWith('.m4a') && !lower.endsWith('.mp4')) return {};
+  if (!lower.endsWith('.m4a') && !lower.endsWith('.mp4') && !file.type.includes('mp4')) return {};
   try {
-    const maxRead = Math.min(file.size, 6 * 1024 * 1024);
+    const maxRead = Math.min(file.size, 8 * 1024 * 1024);
     const buf = await file.slice(0, maxRead).arrayBuffer();
     const view = new DataView(buf);
     const result: Partial<ParsedAudioMeta> = {};
