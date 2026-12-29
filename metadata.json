@@ -1,0 +1,6 @@
+{
+  "name": "Mscplay",
+  "description": "Player de músicas privado estilo Spotify com pastas de áudio enviadas pelo admin e controle de acesso por usuário.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1634 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FolderUp,
+  Heart,
+  Home,
+  Library,
+  LogOut,
+  Menu,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Search,
+  ShieldCheck,
+  Shuffle,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  deletePlaylistById,
+  deleteTrackWithBlob,
+  getAudioBlob,
+  loadAllLocalData,
+  saveFolder,
+  savePlaylist,
+  setTrackLiked,
+} from './lib/localDb';
+import {
+  initGoogleAuth,
+  mapGoogleAuthError,
+  OWNER_EMAIL,
+  signInWithGoogleBrowser,
+  signOutGoogle,
+  type GoogleUserProfile,
+} from './lib/googleAuth';
+import {
+  createSafeId,
+  formatTotalDuration,
+  getCoverTint,
+  getGreetingPtBr,
+} from './lib/covers';
+import type {
+  CoverKey,
+  LocalMember,
+  MusicFolder,
+  MusicTrack,
+  NavView,
+  Playlist,
+  RepeatMode,
+} from './lib/types';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { CoverArt } from './components/CoverArt';
+import { TrackTable } from './components/TrackTable';
+import { PlayerBar } from './components/PlayerBar';
+import { QueueDrawer } from './components/QueueDrawer';
+import { PlaylistModal } from './components/PlaylistModal';
+import { AdminPanel } from './components/AdminPanel';
+import { SearchView, type ArtistSummary } from './components/SearchView';
+import { AdminAuthModal } from './components/AdminAuthModal';
+import { GoogleSignInButton } from './components/GoogleSignInButton';
+
+const MAX_PLAYLIST_TRACKS = 100;
+
+function MscplayApp() {
+  const [dbReady, setDbReady] = useState(false);
+
+  // Google Sign-In state (only OWNER_EMAIL can upload/edit/delete files)
+  const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [adminAuthOpen, setAdminAuthOpen] = useState(false);
+  const pendingAdminViewRef = useRef<NavView | null>(null);
+  const isAdmin = Boolean(googleUser?.isOwner);
+
+  // Local IndexedDB state
+  const [folders, setFolders] = useState<MusicFolder[]>([]);
+  const [tracks, setTracks] = useState<MusicTrack[]>([]);
+  const [playlists, setPlaylists] = useState<Playlist[]>([]);
+  const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
+  const [members, setMembers] = useState<LocalMember[]>([]);
+
+  // Navigation & UI state
+  const [view, setView] = useState<NavView>({ type: 'home' });
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [libraryFilter, setLibraryFilter] = useState<'all' | 'folders' | 'playlists'>('all');
+  const [queueOpen, setQueueOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [createPlaylistOpen, setCreatePlaylistOpen] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<MusicFolder | null>(null);
+  const [editingPlaylist, setEditingPlaylist] = useState<Playlist | null>(null);
+
+  // Player state
+  const [queue, setQueue] = useState<MusicTrack[]>([]);
+  const [currentTrack, setCurrentTrack] = useState<MusicTrack | null>(null);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [shuffle, setShuffle] = useState(false);
+  const [repeat, setRepeat] = useState<RepeatMode>('off');
+  const [streamUrl, setStreamUrl] = useState<string | null>(null);
+  const [loadingStream, setLoadingStream] = useState(false);
+  const [streamError, setStreamError] = useState<string | null>(null);
+  const activeBlobUrlRef = useRef<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const refreshData = useCallback(async () => {
+    try {
+      const snap = await loadAllLocalData();
+      setFolders(snap.folders);
+      setTracks(snap.tracks);
+      setPlaylists(snap.playlists);
+      setLikedIds(new Set(snap.likedIds));
+      setMembers(snap.members);
+    } catch (err) {
+      console.error('Erro ao carregar dados do navegador:', err);
+    } finally {
+      setDbReady(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshData();
+  }, [refreshData]);
+
+  useEffect(() => {
+    const unsubscribe = initGoogleAuth((profile) => {
+      setGoogleUser(profile);
+      if (profile && !profile.isOwner) {
+        setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
+      } else if (!profile) {
+        setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // Revoke object URL on unmount
+  useEffect(() => {
+    return () => {
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+      }
+    };
+  }, []);
+
+  // Shortcut '/' opens Search view
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === '/') {
+        e.preventDefault();
+        setView({ type: 'search' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const foldersById = useMemo(() => {
+    const map = new Map<string, MusicFolder>();
+    for (const f of folders) map.set(f.id, f);
+    return map;
+  }, [folders]);
+
+  const tracksById = useMemo(() => {
+    const map = new Map<string, MusicTrack>();
+    for (const t of tracks) map.set(t.id, t);
+    return map;
+  }, [tracks]);
+
+  // Group artists with their original cover art
+  const artists = useMemo<ArtistSummary[]>(() => {
+    const map = new Map<string, ArtistSummary>();
+    for (const track of tracks) {
+      const rawName = (track.artist || 'Artista desconhecido').trim();
+      const key = rawName.toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.trackCount += 1;
+        existing.tracks.push(track);
+        if (!existing.coverTrackId && track.hasCover) {
+          existing.coverTrackId = track.id;
+        }
+      } else {
+        const folder = foldersById.get(track.folderId);
+        map.set(key, {
+          name: rawName,
+          trackCount: 1,
+          coverTrackId: track.hasCover ? track.id : folder?.coverTrackId,
+          coverKey: folder?.coverKey,
+          tracks: [track],
+        });
+      }
+    }
+    return Array.from(map.values()).sort(
+      (a, b) => b.trackCount - a.trackCount || a.name.localeCompare(b.name)
+    );
+  }, [tracks, foldersById]);
+
+  const requestAdminAccess = useCallback((destination?: NavView) => {
+    if (isAdmin) {
+      if (destination) setView(destination);
+      return;
+    }
+    pendingAdminViewRef.current = destination || { type: 'admin', tab: 'upload' };
+    setAuthError(null);
+    setAdminAuthOpen(true);
+    setMobileMenuOpen(false);
+  }, [isAdmin]);
+
+  const handleGoogleSignIn = useCallback(async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      const profile = await signInWithGoogleBrowser();
+      setGoogleUser(profile);
+      if (profile.isOwner) {
+        const next = pendingAdminViewRef.current;
+        pendingAdminViewRef.current = null;
+        setAdminAuthOpen(false);
+        if (next) {
+          setView(next);
+        }
+        notify(`Bem-vindo, ${profile.displayName}. Modo Admin liberado.`);
+      } else {
+        setAdminAuthOpen(true);
+        notify(`Conectado como ouvinte (${profile.email}).`);
+      }
+    } catch (err) {
+      const msg = mapGoogleAuthError(err);
+      setAuthError(msg);
+      notify(msg);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, [notify]);
+
+  const handleGoogleSignOut = useCallback(async () => {
+    await signOutGoogle();
+    setGoogleUser(null);
+    pendingAdminViewRef.current = null;
+    setAuthError(null);
+    setAdminAuthOpen(false);
+    setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
+    notify('Você saiu da sua conta Google.');
+  }, [notify]);
+
+  const clearPlayback = useCallback(() => {
+    if (activeBlobUrlRef.current) {
+      URL.revokeObjectURL(activeBlobUrlRef.current);
+      activeBlobUrlRef.current = null;
+    }
+    setStreamUrl(null);
+    setCurrentTrack(null);
+    setQueue([]);
+    setIsPlaying(false);
+    setStreamError(null);
+  }, []);
+
+  const loadLocalAudioForTrack = useCallback(async (track: MusicTrack) => {
+    setLoadingStream(true);
+    setStreamError(null);
+    try {
+      const blob = await getAudioBlob(track.id);
+      if (!blob) {
+        throw new Error('Arquivo de áudio não encontrado no navegador.');
+      }
+
+      if (activeBlobUrlRef.current) {
+        URL.revokeObjectURL(activeBlobUrlRef.current);
+      }
+
+      const url = URL.createObjectURL(blob);
+      activeBlobUrlRef.current = url;
+      setStreamUrl(url);
+    } catch (err) {
+      setStreamError(err instanceof Error ? err.message : 'Erro ao carregar áudio.');
+      setIsPlaying(false);
+    } finally {
+      setLoadingStream(false);
+    }
+  }, []);
+
+  const handlePlayTrack = useCallback(
+    (track: MusicTrack, contextTracks: MusicTrack[]) => {
+      setQueue(contextTracks.length > 0 ? contextTracks : [track]);
+      setCurrentTrack(track);
+      setIsPlaying(true);
+      void loadLocalAudioForTrack(track);
+    },
+    [loadLocalAudioForTrack]
+  );
+
+  const handleNext = useCallback(() => {
+    if (!currentTrack || queue.length === 0) return;
+    if (shuffle && queue.length > 1) {
+      const candidates = queue.filter((t) => t.id !== currentTrack.id);
+      const next = candidates[Math.floor(Math.random() * candidates.length)];
+      setCurrentTrack(next);
+      setIsPlaying(true);
+      void loadLocalAudioForTrack(next);
+      return;
+    }
+
+    const idx = queue.findIndex((t) => t.id === currentTrack.id);
+    if (idx < 0 || idx === queue.length - 1) {
+      if (repeat === 'all') {
+        const next = queue[0];
+        setCurrentTrack(next);
+        setIsPlaying(true);
+        void loadLocalAudioForTrack(next);
+      } else {
+        setIsPlaying(false);
+      }
+      return;
+    }
+
+    const next = queue[idx + 1];
+    setCurrentTrack(next);
+    setIsPlaying(true);
+    void loadLocalAudioForTrack(next);
+  }, [currentTrack, queue, shuffle, repeat, loadLocalAudioForTrack]);
+
+  const handlePrev = useCallback(() => {
+    if (!currentTrack || queue.length === 0) return;
+    const idx = queue.findIndex((t) => t.id === currentTrack.id);
+    const prevIdx = idx <= 0 ? queue.length - 1 : idx - 1;
+    const prev = queue[prevIdx];
+    setCurrentTrack(prev);
+    setIsPlaying(true);
+    void loadLocalAudioForTrack(prev);
+  }, [currentTrack, queue, loadLocalAudioForTrack]);
+
+  const handleToggleLike = useCallback(
+    async (trackId: string) => {
+      const nextLiked = !likedIds.has(trackId);
+      await setTrackLiked(trackId, nextLiked);
+      setLikedIds((prev) => {
+        const copy = new Set(prev);
+        if (nextLiked) copy.add(trackId);
+        else copy.delete(trackId);
+        return copy;
+      });
+    },
+    [likedIds]
+  );
+
+  const handleAddToQueue = useCallback(
+    (track: MusicTrack) => {
+      setQueue((prev) => {
+        if (prev.some((t) => t.id === track.id)) return prev;
+        return [...prev, track];
+      });
+      notify(`"${track.title}" adicionada à fila.`);
+    },
+    [notify]
+  );
+
+  const handleAddToPlaylist = useCallback(
+    async (playlistId: string, trackId: string) => {
+      const pl = playlists.find((p) => p.id === playlistId);
+      if (!pl) return;
+      if (pl.trackIds.includes(trackId)) {
+        notify('Esta música já está na playlist.');
+        return;
+      }
+      if (pl.trackIds.length >= MAX_PLAYLIST_TRACKS) {
+        notify(`Limite de ${MAX_PLAYLIST_TRACKS} músicas por playlist atingido.`);
+        return;
+      }
+      const updated: Playlist = {
+        ...pl,
+        trackIds: [...pl.trackIds, trackId],
+        updatedAt: Date.now(),
+      };
+      await savePlaylist(updated);
+      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
+      notify(`Adicionada à playlist "${pl.name}".`);
+    },
+    [playlists, notify]
+  );
+
+  const handleDeleteTrack = useCallback(
+    async (track: MusicTrack) => {
+      if (!isAdmin) return;
+      await deleteTrackWithBlob(track);
+      if (currentTrack?.id === track.id) {
+        clearPlayback();
+      }
+      await refreshData();
+      notify(`"${track.title}" removida.`);
+    },
+    [isAdmin, currentTrack, clearPlayback, refreshData, notify]
+  );
+
+  const handleCreatePlaylist = async (data: {
+    name: string;
+    description: string;
+    coverKey: CoverKey;
+  }) => {
+    const now = Date.now();
+    const pl: Playlist = {
+      id: createSafeId('pls'),
+      name: data.name,
+      description: data.description,
+      coverKey: data.coverKey,
+      trackIds: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    await savePlaylist(pl);
+    await refreshData();
+    setView({ type: 'playlist', playlistId: pl.id });
+    notify(`Playlist "${data.name}" criada.`);
+  };
+
+  const handleUpdateFolder = async (data: {
+    name: string;
+    description: string;
+    coverKey: CoverKey;
+  }) => {
+    if (!isAdmin || !editingFolder) return;
+    await saveFolder({
+      ...editingFolder,
+      name: data.name,
+      description: data.description,
+      coverKey: data.coverKey,
+      updatedAt: Date.now(),
+    });
+    await refreshData();
+    notify('Pasta atualizada.');
+  };
+
+  const handleUpdatePlaylist = async (data: {
+    name: string;
+    description: string;
+    coverKey: CoverKey;
+  }) => {
+    if (!editingPlaylist) return;
+    await savePlaylist({
+      ...editingPlaylist,
+      name: data.name,
+      description: data.description,
+      coverKey: data.coverKey,
+      updatedAt: Date.now(),
+    });
+    await refreshData();
+    notify('Playlist atualizada.');
+  };
+
+  const handleDeletePlaylist = async (pl: Playlist) => {
+    await deletePlaylistById(pl.id);
+    await refreshData();
+    setView({ type: 'library' });
+    notify(`Playlist "${pl.name}" excluída.`);
+  };
+
+  const navigate = (next: NavView) => {
+    if (next.type === 'admin' && !isAdmin) {
+      requestAdminAccess(next);
+      return;
+    }
+    setView(next);
+    setMobileMenuOpen(false);
+  };
+
+  const likedTracks = useMemo(
+    () => tracks.filter((t) => likedIds.has(t.id)),
+    [tracks, likedIds]
+  );
+
+  if (!dbReady) {
+    return (
+      <div className="h-screen w-full bg-[#0A0A0C] flex items-center justify-center">
+        <span className="font-[family-name:var(--font-display)] text-2xl font-bold tracking-tight text-white">
+          Mscplay
+        </span>
+      </div>
+    );
+  }
+
+  const activeFolder = view.type === 'folder' ? foldersById.get(view.folderId) : undefined;
+  const activeFolderTracks = activeFolder
+    ? tracks
+        .filter((t) => t.folderId === activeFolder.id)
+        .sort(
+          (a, b) =>
+            (a.trackNumber || 9999) - (b.trackNumber || 9999) ||
+            a.title.localeCompare(b.title)
+        )
+    : [];
+
+  const activePlaylist =
+    view.type === 'playlist' ? playlists.find((p) => p.id === view.playlistId) : undefined;
+  const activePlaylistTracks = activePlaylist
+    ? activePlaylist.trackIds
+        .map((id) => tracksById.get(id))
+        .filter((t): t is MusicTrack => Boolean(t))
+    : [];
+
+  const activeArtist =
+    view.type === 'artist'
+      ? artists.find((a) => a.name.toLowerCase() === view.artistName.toLowerCase())
+      : undefined;
+
+  const sidebarContent = (
+    <div className="flex flex-col h-full bg-[#060608] text-[#D4D4D8]">
+      <div className="px-5 pt-6 pb-5 flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => navigate({ type: 'home' })}
+          className="font-[family-name:var(--font-display)] text-xl font-bold tracking-tight text-white cursor-pointer"
+        >
+          Msc<span className="text-[#E50914]">play</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(false)}
+          aria-label="Fechar menu"
+          className="lg:hidden p-1.5 text-[#A1A1AA] hover:text-white cursor-pointer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      <nav className="px-3 space-y-0.5 text-sm font-medium">
+        <button
+          type="button"
+          onClick={() => navigate({ type: 'home' })}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors cursor-pointer ${
+            view.type === 'home'
+              ? 'bg-[#E50914]/15 text-white'
+              : 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.05]'
+          }`}
+        >
+          <Home className={`w-4 h-4 shrink-0 ${view.type === 'home' ? 'text-[#E50914]' : ''}`} />
+          <span className="whitespace-nowrap">Início</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ type: 'search' })}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors cursor-pointer ${
+            view.type === 'search'
+              ? 'bg-[#E50914]/15 text-white'
+              : 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.05]'
+          }`}
+        >
+          <Search className={`w-4 h-4 shrink-0 ${view.type === 'search' ? 'text-[#E50914]' : ''}`} />
+          <span className="whitespace-nowrap">Buscar</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ type: 'library' })}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors cursor-pointer ${
+            view.type === 'library'
+              ? 'bg-[#E50914]/15 text-white'
+              : 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.05]'
+          }`}
+        >
+          <Library className={`w-4 h-4 shrink-0 ${view.type === 'library' ? 'text-[#E50914]' : ''}`} />
+          <span className="whitespace-nowrap">Biblioteca</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => navigate({ type: 'liked' })}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-colors cursor-pointer ${
+            view.type === 'liked'
+              ? 'bg-[#E50914]/15 text-white'
+              : 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.05]'
+          }`}
+        >
+          <Heart className={`w-4 h-4 shrink-0 ${view.type === 'liked' ? 'text-[#E50914]' : ''}`} />
+          <span className="whitespace-nowrap">Curtidas</span>
+          {likedIds.size > 0 && (
+            <span className="ml-auto font-mono text-xs tabular-nums text-[#71717A]">
+              {likedIds.size}
+            </span>
+          )}
+        </button>
+      </nav>
+
+      {/* Admin section — only Admin can upload */}
+      {isAdmin && (
+        <div className="px-3 mt-5 pt-4 border-t border-white/8 space-y-0.5 text-sm font-medium">
+          <div className="px-3 pb-1.5 text-xs text-[#71717A]">Administração</div>
+          <button
+            type="button"
+            onClick={() => navigate({ type: 'admin', tab: 'upload' })}
+            className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg transition-colors cursor-pointer ${
+              view.type === 'admin' && view.tab === 'upload'
+                ? 'bg-[#E50914]/15 text-white'
+                : 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.05]'
+            }`}
+          >
+            <FolderUp className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">Adicionar pastas</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => navigate({ type: 'admin', tab: 'access' })}
+            className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg transition-colors cursor-pointer ${
+              view.type === 'admin' && view.tab === 'access'
+                ? 'bg-[#E50914]/15 text-white'
+                : 'text-[#A1A1AA] hover:text-white hover:bg-white/[0.05]'
+            }`}
+          >
+            <Users className="w-4 h-4 shrink-0" />
+            <span className="whitespace-nowrap">Lista de acesso</span>
+          </button>
+        </div>
+      )}
+
+      {/* Scrollable folders & playlists */}
+      <div className="flex-1 overflow-y-auto px-3 mt-5 pt-4 border-t border-white/8">
+        <div className="px-3 pb-2 flex items-center justify-between">
+          <span className="text-xs text-[#71717A]">Pastas e playlists</span>
+          <button
+            type="button"
+            onClick={() => setCreatePlaylistOpen(true)}
+            aria-label="Criar playlist"
+            className="p-1 rounded text-[#A1A1AA] hover:text-white hover:bg-white/8 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="space-y-0.5 pb-4">
+          {folders.map((folder) => {
+            const active = view.type === 'folder' && view.folderId === folder.id;
+            return (
+              <button
+                key={folder.id}
+                type="button"
+                onClick={() => navigate({ type: 'folder', folderId: folder.id })}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                  active ? 'bg-white/10 text-white' : 'text-[#D4D4D8] hover:bg-white/[0.05]'
+                }`}
+              >
+                <CoverArt
+                  coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
+                  fallbackCoverId={folder.coverTrackId}
+                  coverKey={folder.coverKey}
+                  alt={folder.name}
+                  className="w-9 h-9 rounded"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-medium truncate">{folder.name}</div>
+                  <div className="text-xs text-[#71717A] truncate">
+                    Pasta · {folder.trackCount}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+
+          {playlists.map((pl) => {
+            const active = view.type === 'playlist' && view.playlistId === pl.id;
+            const firstTrack = pl.trackIds.map((id) => tracksById.get(id)).find((t) => t?.hasCover);
+            return (
+              <button
+                key={pl.id}
+                type="button"
+                onClick={() => navigate({ type: 'playlist', playlistId: pl.id })}
+                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                  active ? 'bg-white/10 text-white' : 'text-[#D4D4D8] hover:bg-white/[0.05]'
+                }`}
+              >
+                <CoverArt
+                  coverId={firstTrack?.id}
+                  coverKey={pl.coverKey}
+                  alt={pl.name}
+                  className="w-9 h-9 rounded"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-medium truncate">{pl.name}</div>
+                  <div className="text-xs text-[#71717A] truncate">
+                    Playlist · {pl.trackIds.length}
+                  </div>
+                </div>
+              </button>
+            );
+          })}
+
+          {folders.length === 0 && playlists.length === 0 && (
+            <p className="px-3 py-2 text-xs text-[#52525B]">Nenhuma pasta ainda.</p>
+          )}
+        </div>
+      </div>
+
+      {/* Google Account footer */}
+      <div className="px-4 py-3 border-t border-white/8">
+        {googleUser ? (
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              {googleUser.photoURL ? (
+                <img
+                  src={googleUser.photoURL}
+                  alt={googleUser.displayName}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-full object-cover shrink-0"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-full bg-[#E50914]/20 text-[#FF4D58] flex items-center justify-center text-xs font-semibold shrink-0">
+                  {googleUser.displayName.charAt(0).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-white truncate">
+                  {googleUser.displayName}
+                </div>
+                <div
+                  className={`text-[11px] truncate inline-flex items-center gap-1 ${
+                    googleUser.isOwner ? 'text-[#FF4D58]' : 'text-[#71717A]'
+                  }`}
+                >
+                  {googleUser.isOwner && <ShieldCheck className="w-3 h-3 shrink-0" />}
+                  {googleUser.isOwner ? 'Admin' : 'Ouvinte'}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleGoogleSignOut()}
+              aria-label="Sair da conta Google"
+              title="Sair"
+              className="p-1.5 rounded-full text-[#A1A1AA] hover:text-white hover:bg-white/8 shrink-0 cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        ) : (
+          <GoogleSignInButton
+            onClick={() => void handleGoogleSignIn()}
+            loading={authLoading}
+            compact
+            fullWidth
+          />
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="h-screen w-full flex flex-col bg-[#0A0A0C] text-[#F4F4F5] overflow-hidden">
+      <div className="flex-1 flex min-h-0 overflow-hidden">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:block w-[256px] shrink-0 border-r border-white/8">
+          {sidebarContent}
+        </aside>
+
+        {/* Mobile Drawer Sidebar */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-40 lg:hidden flex">
+            <div
+              className="fixed inset-0 bg-black/70"
+              onClick={() => setMobileMenuOpen(false)}
+              aria-hidden="true"
+            />
+            <div className="relative w-72 max-w-[82vw] h-full border-r border-white/10 z-50">
+              {sidebarContent}
+            </div>
+          </div>
+        )}
+
+        {/* Main Viewport */}
+        <main className="flex-1 min-w-0 flex flex-col overflow-hidden bg-[#0A0A0C]">
+          {/* Compact Top Bar */}
+          <header className="shrink-0 h-14 px-4 sm:px-8 border-b border-white/[0.06] flex items-center justify-between gap-4 bg-[#0A0A0C]/90 backdrop-blur-sm">
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Abrir menu"
+                className="lg:hidden p-2 -ml-2 rounded-full text-[#D4D4D8] hover:bg-white/8 cursor-pointer"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
+              <span className="lg:hidden font-[family-name:var(--font-display)] font-bold text-white whitespace-nowrap">
+                Msc<span className="text-[#E50914]">play</span>
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              {isAdmin && view.type !== 'admin' ? (
+                <button
+                  type="button"
+                  onClick={() => navigate({ type: 'admin', tab: 'upload' })}
+                  className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <FolderUp className="w-3.5 h-3.5" />
+                  <span>Adicionar pasta</span>
+                </button>
+              ) : !googleUser ? (
+                <GoogleSignInButton
+                  onClick={() => void handleGoogleSignIn()}
+                  loading={authLoading}
+                  compact
+                />
+              ) : !isAdmin ? (
+                <button
+                  type="button"
+                  onClick={() => requestAdminAccess({ type: 'admin', tab: 'upload' })}
+                  className="inline-flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full border border-white/12 hover:bg-white/8 text-xs text-[#E4E4E7] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {googleUser.photoURL ? (
+                    <img
+                      src={googleUser.photoURL}
+                      alt={googleUser.displayName}
+                      referrerPolicy="no-referrer"
+                      className="w-5 h-5 rounded-full object-cover"
+                    />
+                  ) : (
+                    <span className="w-5 h-5 rounded-full bg-[#E50914]/25 text-[#FF4D58] flex items-center justify-center text-[10px] font-semibold">
+                      {googleUser.displayName.charAt(0).toUpperCase()}
+                    </span>
+                  )}
+                  <span className="max-w-[120px] truncate">{googleUser.displayName}</span>
+                </button>
+              ) : null}
+            </div>
+          </header>
+
+          {/* Scrollable View Content */}
+          <div className="flex-1 overflow-y-auto">
+            {view.type === 'home' && (
+              <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-10">
+                <section>
+                  <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-white">
+                    {getGreetingPtBr()}
+                  </h1>
+
+                  {folders.length === 0 ? (
+                    <div className="mt-8 rounded-xl border border-white/8 bg-[#131317] p-8 sm:p-12 text-center max-w-2xl">
+                      <h2 className="text-xl font-semibold text-white">
+                        A biblioteca ainda está vazia
+                      </h2>
+                      <p className="mt-2 text-sm text-[#A1A1AA] leading-relaxed">
+                        {isAdmin
+                          ? 'Envie sua primeira pasta de músicas. As capas originais embutidas serão carregadas automaticamente e salvas neste navegador.'
+                          : googleUser
+                            ? `Você está conectado como ${googleUser.email}. Somente a conta ${OWNER_EMAIL} pode enviar pastas de músicas.`
+                            : `Entre com a conta Google autorizada (${OWNER_EMAIL}) para enviar pastas. As músicas ficam salvas no banco de dados deste navegador.`}
+                      </p>
+                      <div className="mt-6 flex justify-center">
+                        {isAdmin ? (
+                          <button
+                            type="button"
+                            onClick={() => navigate({ type: 'admin', tab: 'upload' })}
+                            className="inline-flex items-center gap-2 px-6 py-3 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white text-sm font-semibold transition-colors cursor-pointer"
+                          >
+                            <FolderUp className="w-4 h-4" />
+                            Adicionar pasta de músicas
+                          </button>
+                        ) : (
+                          <GoogleSignInButton
+                            onClick={() => void handleGoogleSignIn()}
+                            loading={authLoading}
+                            label={googleUser ? 'Trocar conta Google' : 'Entrar com o Google'}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {folders.slice(0, 6).map((folder) => {
+                        const fTracks = tracks.filter((t) => t.folderId === folder.id);
+                        return (
+                          <div
+                            key={folder.id}
+                            onClick={() => navigate({ type: 'folder', folderId: folder.id })}
+                            className="group relative flex items-center gap-4 bg-[#16161B] hover:bg-[#222229] rounded-md overflow-hidden transition-colors cursor-pointer pr-4"
+                          >
+                            <CoverArt
+                              coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
+                              fallbackCoverId={folder.coverTrackId}
+                              coverKey={folder.coverKey}
+                              alt={folder.name}
+                              className="w-16 h-16 shrink-0"
+                            />
+                            <span className="font-semibold text-sm text-white truncate flex-1">
+                              {folder.name}
+                            </span>
+                            {fTracks.length > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Tocar ${folder.name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handlePlayTrack(fTracks[0], fTracks);
+                                }}
+                                className="w-10 h-10 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 shadow-lg transition-opacity cursor-pointer"
+                              >
+                                <Play className="w-4 h-4 fill-current ml-0.5" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </section>
+
+                {folders.length > 0 && (
+                  <section className="space-y-4">
+                    <div className="flex items-end justify-between">
+                      <h2 className="text-xl font-bold text-white">Pastas adicionadas</h2>
+                      <button
+                        type="button"
+                        onClick={() => navigate({ type: 'library' })}
+                        className="text-xs font-medium text-[#A1A1AA] hover:text-white cursor-pointer"
+                      >
+                        Ver tudo
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+                      {folders.map((folder) => {
+                        const fTracks = tracks.filter((t) => t.folderId === folder.id);
+                        return (
+                          <div
+                            key={folder.id}
+                            onClick={() => navigate({ type: 'folder', folderId: folder.id })}
+                            className="group p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
+                          >
+                            <div className="relative mb-3">
+                              <CoverArt
+                                coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
+                                fallbackCoverId={folder.coverTrackId}
+                                coverKey={folder.coverKey}
+                                alt={folder.name}
+                                className="w-full aspect-square rounded-md"
+                              />
+                              {fTracks.length > 0 && (
+                                <button
+                                  type="button"
+                                  aria-label={`Tocar pasta ${folder.name}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handlePlayTrack(fTracks[0], fTracks);
+                                  }}
+                                  className="absolute right-2 bottom-2 w-11 h-11 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white flex items-center justify-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all cursor-pointer"
+                                >
+                                  <Play className="w-5 h-5 fill-current ml-0.5" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="text-sm font-semibold text-white truncate">
+                              {folder.name}
+                            </div>
+                            <div className="mt-0.5 text-xs text-[#A1A1AA] truncate">
+                              {folder.trackCount} faixa{folder.trackCount === 1 ? '' : 's'} ·{' '}
+                              {formatTotalDuration(folder.totalDuration)}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {artists.length > 0 && (
+                  <section className="space-y-4">
+                    <h2 className="text-xl font-bold text-white">Artistas</h2>
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+                      {artists.slice(0, 5).map((artist) => (
+                        <button
+                          key={artist.name}
+                          type="button"
+                          onClick={() => navigate({ type: 'artist', artistName: artist.name })}
+                          className="group p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors text-left cursor-pointer"
+                        >
+                          <CoverArt
+                            coverId={artist.coverTrackId}
+                            coverKey={artist.coverKey}
+                            alt={artist.name}
+                            className="w-full aspect-square rounded-full mb-3"
+                          />
+                          <div className="text-sm font-semibold text-white truncate">
+                            {artist.name}
+                          </div>
+                          <div className="text-xs text-[#A1A1AA]">
+                            {artist.trackCount} faixa{artist.trackCount === 1 ? '' : 's'}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {tracks.length > 0 && (
+                  <section className="space-y-4 pb-6">
+                    <h2 className="text-xl font-bold text-white">Adicionadas recentemente</h2>
+                    <TrackTable
+                      tracks={tracks.slice(0, 12)}
+                      foldersById={foldersById}
+                      currentTrackId={currentTrack?.id}
+                      isPlaying={isPlaying}
+                      likedIds={likedIds}
+                      playlists={playlists}
+                      isAdmin={isAdmin}
+                      onPlayTrack={handlePlayTrack}
+                      onTogglePause={() => setIsPlaying((p) => !p)}
+                      onToggleLike={handleToggleLike}
+                      onAddToQueue={handleAddToQueue}
+                      onAddToPlaylist={handleAddToPlaylist}
+                      onDeleteTrack={isAdmin ? handleDeleteTrack : undefined}
+                    />
+                  </section>
+                )}
+              </div>
+            )}
+
+            {view.type === 'search' && (
+              <SearchView
+                query={searchQuery}
+                onQueryChange={setSearchQuery}
+                folders={folders}
+                tracks={tracks}
+                artists={artists}
+                foldersById={foldersById}
+                currentTrackId={currentTrack?.id}
+                isPlaying={isPlaying}
+                likedIds={likedIds}
+                playlists={playlists}
+                isAdmin={isAdmin}
+                onOpenFolder={(folderId) => navigate({ type: 'folder', folderId })}
+                onOpenArtist={(artistName) => navigate({ type: 'artist', artistName })}
+                onPlayTrack={handlePlayTrack}
+                onTogglePause={() => setIsPlaying((p) => !p)}
+                onToggleLike={handleToggleLike}
+                onAddToQueue={handleAddToQueue}
+                onAddToPlaylist={handleAddToPlaylist}
+                onDeleteTrack={isAdmin ? handleDeleteTrack : undefined}
+              />
+            )}
+
+            {view.type === 'artist' && activeArtist && (
+              <div>
+                <div
+                  className="px-4 sm:px-8 pt-10 pb-8 flex flex-col sm:flex-row sm:items-end gap-6"
+                  style={{
+                    background: 'linear-gradient(180deg, #421016 0%, #0A0A0C 100%)',
+                  }}
+                >
+                  <CoverArt
+                    coverId={activeArtist.coverTrackId}
+                    coverKey={activeArtist.coverKey}
+                    alt={activeArtist.name}
+                    className="w-40 h-40 sm:w-48 sm:h-48 rounded-full shadow-2xl"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs text-[#D4D4D8] mb-1">Artista</div>
+                    <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-white [text-wrap:balance]">
+                      {activeArtist.name}
+                    </h1>
+                    <div className="mt-3 text-xs text-[#D4D4D8] font-mono tabular-nums">
+                      {activeArtist.trackCount} faixa{activeArtist.trackCount === 1 ? '' : 's'} ·{' '}
+                      {formatTotalDuration(
+                        activeArtist.tracks.reduce((sum, t) => sum + (t.duration || 0), 0)
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 space-y-6">
+                  <div className="flex items-center gap-4">
+                    <button
+                      type="button"
+                      onClick={() => handlePlayTrack(activeArtist.tracks[0], activeArtist.tracks)}
+                      className="w-12 h-12 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white flex items-center justify-center cursor-pointer transition-transform hover:scale-105"
+                      aria-label={`Tocar ${activeArtist.name}`}
+                    >
+                      <Play className="w-5 h-5 fill-current ml-0.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShuffle(true);
+                        const pick =
+                          activeArtist.tracks[
+                            Math.floor(Math.random() * activeArtist.tracks.length)
+                          ];
+                        handlePlayTrack(pick, activeArtist.tracks);
+                      }}
+                      className="inline-flex items-center gap-2 text-sm text-[#A1A1AA] hover:text-white cursor-pointer"
+                    >
+                      <Shuffle className="w-4 h-4" />
+                      Aleatório
+                    </button>
+                  </div>
+
+                  <TrackTable
+                    tracks={activeArtist.tracks}
+                    foldersById={foldersById}
+                    currentTrackId={currentTrack?.id}
+                    isPlaying={isPlaying}
+                    likedIds={likedIds}
+                    playlists={playlists}
+                    isAdmin={isAdmin}
+                    onPlayTrack={handlePlayTrack}
+                    onTogglePause={() => setIsPlaying((p) => !p)}
+                    onToggleLike={handleToggleLike}
+                    onAddToQueue={handleAddToQueue}
+                    onAddToPlaylist={handleAddToPlaylist}
+                    onDeleteTrack={isAdmin ? handleDeleteTrack : undefined}
+                  />
+                </div>
+              </div>
+            )}
+
+            {view.type === 'library' && (
+              <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
+                <div className="flex flex-wrap items-end justify-between gap-4">
+                  <h1 className="text-3xl font-bold tracking-tight text-white">Sua biblioteca</h1>
+                  <button
+                    type="button"
+                    onClick={() => setCreatePlaylistOpen(true)}
+                    className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/8 hover:bg-white/14 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Nova playlist
+                  </button>
+                </div>
+
+                <div className="inline-flex items-center gap-1 p-1 bg-[#131317] border border-white/8 rounded-lg">
+                  {(
+                    [
+                      ['all', 'Todas'],
+                      ['folders', 'Pastas'],
+                      ['playlists', 'Playlists'],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setLibraryFilter(val)}
+                      className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                        libraryFilter === val
+                          ? 'bg-[#E50914] text-white'
+                          : 'text-[#A1A1AA] hover:text-white'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+                  {(libraryFilter === 'all' || libraryFilter === 'folders') &&
+                    folders.map((folder) => (
+                      <div
+                        key={folder.id}
+                        onClick={() => navigate({ type: 'folder', folderId: folder.id })}
+                        className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
+                      >
+                        <CoverArt
+                          coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
+                          fallbackCoverId={folder.coverTrackId}
+                          coverKey={folder.coverKey}
+                          alt={folder.name}
+                          className="w-full aspect-square rounded-md mb-3"
+                        />
+                        <div className="text-sm font-semibold text-white truncate">
+                          {folder.name}
+                        </div>
+                        <div className="text-xs text-[#A1A1AA]">
+                          Pasta · {folder.trackCount}
+                        </div>
+                      </div>
+                    ))}
+
+                  {(libraryFilter === 'all' || libraryFilter === 'playlists') &&
+                    playlists.map((pl) => {
+                      const firstCover = pl.trackIds
+                        .map((id) => tracksById.get(id))
+                        .find((t) => t?.hasCover);
+                      return (
+                        <div
+                          key={pl.id}
+                          onClick={() => navigate({ type: 'playlist', playlistId: pl.id })}
+                          className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
+                        >
+                          <CoverArt
+                            coverId={firstCover?.id}
+                            coverKey={pl.coverKey}
+                            alt={pl.name}
+                            className="w-full aspect-square rounded-md mb-3"
+                          />
+                          <div className="text-sm font-semibold text-white truncate">{pl.name}</div>
+                          <div className="text-xs text-[#A1A1AA]">
+                            Playlist · {pl.trackIds.length}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              </div>
+            )}
+
+            {view.type === 'liked' && (
+              <div>
+                <div
+                  className="px-4 sm:px-8 pt-10 pb-8 flex flex-col sm:flex-row sm:items-end gap-6"
+                  style={{
+                    background: 'linear-gradient(180deg, #4F0A12 0%, #0A0A0C 100%)',
+                  }}
+                >
+                  <CoverArt
+                    coverKey="liked"
+                    alt="Músicas curtidas"
+                    className="w-40 h-40 sm:w-48 sm:h-48 rounded-lg shadow-2xl"
+                  />
+                  <div>
+                    <div className="text-xs text-[#D4D4D8] mb-1">Coleção</div>
+                    <h1 className="text-4xl sm:text-5xl font-bold tracking-tight text-white">
+                      Músicas curtidas
+                    </h1>
+                    <div className="mt-3 text-sm text-[#D4D4D8]">
+                      {likedTracks.length} faixa{likedTracks.length === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 space-y-6">
+                  {likedTracks.length > 0 && (
+                    <div className="flex items-center gap-4">
+                      <button
+                        type="button"
+                        onClick={() => handlePlayTrack(likedTracks[0], likedTracks)}
+                        className="w-12 h-12 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white flex items-center justify-center cursor-pointer transition-transform hover:scale-105"
+                        aria-label="Tocar músicas curtidas"
+                      >
+                        <Play className="w-5 h-5 fill-current ml-0.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShuffle(true);
+                          const random =
+                            likedTracks[Math.floor(Math.random() * likedTracks.length)];
+                          handlePlayTrack(random, likedTracks);
+                        }}
+                        className="inline-flex items-center gap-2 text-sm text-[#A1A1AA] hover:text-white cursor-pointer"
+                      >
+                        <Shuffle className="w-4 h-4" />
+                        Aleatório
+                      </button>
+                    </div>
+                  )}
+
+                  <TrackTable
+                    tracks={likedTracks}
+                    foldersById={foldersById}
+                    currentTrackId={currentTrack?.id}
+                    isPlaying={isPlaying}
+                    likedIds={likedIds}
+                    playlists={playlists}
+                    isAdmin={isAdmin}
+                    onPlayTrack={handlePlayTrack}
+                    onTogglePause={() => setIsPlaying((p) => !p)}
+                    onToggleLike={handleToggleLike}
+                    onAddToQueue={handleAddToQueue}
+                    onAddToPlaylist={handleAddToPlaylist}
+                    onDeleteTrack={isAdmin ? handleDeleteTrack : undefined}
+                    emptyMessage="Clique no coração ao lado de qualquer música para salvá-la aqui."
+                  />
+                </div>
+              </div>
+            )}
+
+            {view.type === 'folder' && activeFolder && (
+              <div>
+                <div
+                  className="px-4 sm:px-8 pt-10 pb-8 flex flex-col sm:flex-row sm:items-end gap-6"
+                  style={{
+                    background: `linear-gradient(180deg, ${getCoverTint(activeFolder.coverKey)} 0%, #0A0A0C 100%)`,
+                  }}
+                >
+                  <CoverArt
+                    coverId={
+                      activeFolder.hasCover
+                        ? `folder:${activeFolder.id}`
+                        : activeFolder.coverTrackId
+                    }
+                    fallbackCoverId={activeFolder.coverTrackId}
+                    coverKey={activeFolder.coverKey}
+                    alt={activeFolder.name}
+                    className="w-40 h-40 sm:w-48 sm:h-48 rounded-lg shadow-2xl"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs text-[#D4D4D8] mb-1">Pasta</div>
+                    <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-white [text-wrap:balance]">
+                      {activeFolder.name}
+                    </h1>
+                    {activeFolder.description && (
+                      <p className="mt-2 text-sm text-[#D4D4D8]/85 max-w-2xl">
+                        {activeFolder.description}
+                      </p>
+                    )}
+                    <div className="mt-3 text-xs text-[#D4D4D8] font-mono tabular-nums">
+                      {activeFolderTracks.length} faixa{activeFolderTracks.length === 1 ? '' : 's'} ·{' '}
+                      {formatTotalDuration(
+                        activeFolderTracks.reduce((sum, t) => sum + (t.duration || 0), 0)
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 space-y-6">
+                  <div className="flex flex-wrap items-center gap-4">
+                    {activeFolderTracks.length > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const playingThisFolder =
+                              currentTrack &&
+                              activeFolderTracks.some((t) => t.id === currentTrack.id);
+                            if (playingThisFolder) {
+                              setIsPlaying((p) => !p);
+                            } else {
+                              handlePlayTrack(activeFolderTracks[0], activeFolderTracks);
+                            }
+                          }}
+                          className="w-12 h-12 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white flex items-center justify-center cursor-pointer transition-transform hover:scale-105"
+                          aria-label="Tocar pasta"
+                        >
+                          {isPlaying &&
+                          currentTrack &&
+                          activeFolderTracks.some((t) => t.id === currentTrack.id) ? (
+                            <Pause className="w-5 h-5 fill-current" />
+                          ) : (
+                            <Play className="w-5 h-5 fill-current ml-0.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShuffle(true);
+                            const pick =
+                              activeFolderTracks[
+                                Math.floor(Math.random() * activeFolderTracks.length)
+                              ];
+                            handlePlayTrack(pick, activeFolderTracks);
+                          }}
+                          className="inline-flex items-center gap-2 text-sm text-[#A1A1AA] hover:text-white cursor-pointer"
+                        >
+                          <Shuffle className="w-4 h-4" />
+                          Aleatório
+                        </button>
+                      </>
+                    )}
+
+                    {isAdmin && (
+                      <div className="ml-auto flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingFolder(activeFolder)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-white/12 text-xs text-[#E4E4E7] hover:bg-white/8 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          Editar pasta
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => navigate({ type: 'admin', tab: 'upload' })}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-white/12 text-xs text-[#E4E4E7] hover:bg-white/8 cursor-pointer"
+                        >
+                          <FolderUp className="w-3.5 h-3.5" />
+                          Adicionar faixas
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <TrackTable
+                    tracks={activeFolderTracks}
+                    foldersById={foldersById}
+                    currentTrackId={currentTrack?.id}
+                    isPlaying={isPlaying}
+                    likedIds={likedIds}
+                    playlists={playlists}
+                    isAdmin={isAdmin}
+                    onPlayTrack={handlePlayTrack}
+                    onTogglePause={() => setIsPlaying((p) => !p)}
+                    onToggleLike={handleToggleLike}
+                    onAddToQueue={handleAddToQueue}
+                    onAddToPlaylist={handleAddToPlaylist}
+                    onDeleteTrack={isAdmin ? handleDeleteTrack : undefined}
+                    emptyMessage="Nenhuma faixa encontrada nesta pasta."
+                  />
+                </div>
+              </div>
+            )}
+
+            {view.type === 'folder' && !activeFolder && (
+              <div className="max-w-xl mx-auto px-6 py-20 text-center space-y-4">
+                <h1 className="text-xl font-semibold text-white">Pasta não encontrada</h1>
+                <p className="text-sm text-[#A1A1AA]">
+                  Esta pasta foi removida do banco de dados do navegador.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigate({ type: 'home' })}
+                  className="px-5 py-2 rounded-full bg-white/10 hover:bg-white/16 text-sm text-white cursor-pointer"
+                >
+                  Voltar ao início
+                </button>
+              </div>
+            )}
+
+            {view.type === 'playlist' && activePlaylist && (
+              <div>
+                <div
+                  className="px-4 sm:px-8 pt-10 pb-8 flex flex-col sm:flex-row sm:items-end gap-6"
+                  style={{
+                    background: `linear-gradient(180deg, ${getCoverTint(activePlaylist.coverKey)} 0%, #0A0A0C 100%)`,
+                  }}
+                >
+                  <CoverArt
+                    coverId={
+                      activePlaylistTracks.find((t) => t.hasCover)?.id
+                    }
+                    coverKey={activePlaylist.coverKey}
+                    alt={activePlaylist.name}
+                    className="w-40 h-40 sm:w-48 sm:h-48 rounded-lg shadow-2xl"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs text-[#D4D4D8] mb-1">Playlist</div>
+                    <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-white">
+                      {activePlaylist.name}
+                    </h1>
+                    {activePlaylist.description && (
+                      <p className="mt-2 text-sm text-[#D4D4D8]/85 max-w-2xl">
+                        {activePlaylist.description}
+                      </p>
+                    )}
+                    <div className="mt-3 text-xs text-[#D4D4D8] font-mono tabular-nums">
+                      {activePlaylistTracks.length} faixa
+                      {activePlaylistTracks.length === 1 ? '' : 's'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 space-y-6">
+                  <div className="flex flex-wrap items-center gap-4">
+                    {activePlaylistTracks.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handlePlayTrack(activePlaylistTracks[0], activePlaylistTracks)}
+                        className="w-12 h-12 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white flex items-center justify-center cursor-pointer transition-transform hover:scale-105"
+                        aria-label="Tocar playlist"
+                      >
+                        <Play className="w-5 h-5 fill-current ml-0.5" />
+                      </button>
+                    )}
+                    <div className="ml-auto flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditingPlaylist(activePlaylist)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-white/12 text-xs text-[#E4E4E7] hover:bg-white/8 cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Editar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeletePlaylist(activePlaylist)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-white/12 text-xs text-red-400 hover:bg-red-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Excluir
+                      </button>
+                    </div>
+                  </div>
+
+                  <TrackTable
+                    tracks={activePlaylistTracks}
+                    foldersById={foldersById}
+                    currentTrackId={currentTrack?.id}
+                    isPlaying={isPlaying}
+                    likedIds={likedIds}
+                    playlists={playlists}
+                    isAdmin={isAdmin}
+                    onPlayTrack={handlePlayTrack}
+                    onTogglePause={() => setIsPlaying((p) => !p)}
+                    onToggleLike={handleToggleLike}
+                    onAddToQueue={handleAddToQueue}
+                    onAddToPlaylist={handleAddToPlaylist}
+                    onDeleteTrack={isAdmin ? handleDeleteTrack : undefined}
+                    emptyMessage="Adicione músicas a esta playlist pelo menu de opções de qualquer faixa."
+                  />
+                </div>
+              </div>
+            )}
+
+            {view.type === 'admin' && isAdmin && (
+              <AdminPanel
+                tab={view.tab}
+                onTabChange={(nextTab) => setView({ type: 'admin', tab: nextTab })}
+                folders={folders}
+                tracks={tracks}
+                members={members}
+                onRefreshData={refreshData}
+                onNotify={notify}
+                onOpenFolder={(folderId) => navigate({ type: 'folder', folderId })}
+                onClearPlayback={clearPlayback}
+                ownerEmail={googleUser?.email || OWNER_EMAIL}
+                onSignOut={handleGoogleSignOut}
+              />
+            )}
+          </div>
+        </main>
+
+        {/* Queue Drawer */}
+        <QueueDrawer
+          open={queueOpen}
+          currentTrack={currentTrack}
+          queue={queue}
+          foldersById={foldersById}
+          onClose={() => setQueueOpen(false)}
+          onPlayFromQueue={(track) => {
+            setCurrentTrack(track);
+            setIsPlaying(true);
+            void loadLocalAudioForTrack(track);
+          }}
+          onRemoveFromQueue={(trackId) => setQueue((prev) => prev.filter((t) => t.id !== trackId))}
+        />
+      </div>
+
+      {/* Bottom Audio Player */}
+      <PlayerBar
+        currentTrack={currentTrack}
+        currentFolder={currentTrack ? foldersById.get(currentTrack.folderId) : undefined}
+        streamUrl={streamUrl}
+        loadingStream={loadingStream}
+        streamError={streamError}
+        isPlaying={isPlaying}
+        shuffle={shuffle}
+        repeat={repeat}
+        liked={currentTrack ? likedIds.has(currentTrack.id) : false}
+        queueOpen={queueOpen}
+        onSetPlaying={setIsPlaying}
+        onNext={handleNext}
+        onPrev={handlePrev}
+        onToggleShuffle={() => setShuffle((s) => !s)}
+        onCycleRepeat={() =>
+          setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))
+        }
+        onToggleLike={() => {
+          if (currentTrack) void handleToggleLike(currentTrack.id);
+        }}
+        onToggleQueue={() => setQueueOpen((q) => !q)}
+        onStreamError={(msg) => setStreamError(msg)}
+      />
+
+      {/* Modals */}
+      <AdminAuthModal
+        open={adminAuthOpen}
+        user={googleUser}
+        authLoading={authLoading}
+        authError={authError}
+        onClose={() => {
+          setAdminAuthOpen(false);
+          setAuthError(null);
+          pendingAdminViewRef.current = null;
+        }}
+        onSignIn={handleGoogleSignIn}
+        onSignOut={handleGoogleSignOut}
+      />
+      <PlaylistModal
+        open={createPlaylistOpen}
+        titleLabel="Criar playlist"
+        submitLabel="Criar"
+        onClose={() => setCreatePlaylistOpen(false)}
+        onSubmit={handleCreatePlaylist}
+      />
+      <PlaylistModal
+        key={editingFolder?.id || 'edit-folder'}
+        open={Boolean(editingFolder)}
+        initialName={editingFolder?.name}
+        initialDescription={editingFolder?.description}
+        initialCover={editingFolder?.coverKey}
+        titleLabel="Editar pasta"
+        submitLabel="Salvar alterações"
+        onClose={() => setEditingFolder(null)}
+        onSubmit={handleUpdateFolder}
+      />
+      <PlaylistModal
+        key={editingPlaylist?.id || 'edit-playlist'}
+        open={Boolean(editingPlaylist)}
+        initialName={editingPlaylist?.name}
+        initialDescription={editingPlaylist?.description}
+        initialCover={editingPlaylist?.coverKey}
+        titleLabel="Editar playlist"
+        submitLabel="Salvar alterações"
+        onClose={() => setEditingPlaylist(null)}
+        onSubmit={handleUpdatePlaylist}
+      />
+
+      {/* Toast */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-full bg-[#1C1C22] border border-white/12 text-sm text-white shadow-2xl whitespace-nowrap"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <MscplayApp />
+    </ErrorBoundary>
+  );
+}
