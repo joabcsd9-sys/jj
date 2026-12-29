@@ -8,6 +8,7 @@ import { TrackTable } from './TrackTable';
 export interface ArtistSummary {
   name: string;
   trackCount: number;
+  coverUrl?: string;
   coverTrackId?: string;
   coverKey?: MusicFolder['coverKey'];
   tracks: MusicTrack[];
@@ -305,6 +306,7 @@ export function SearchView({
                     className="group p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors text-left cursor-pointer"
                   >
                     <CoverArt
+                      coverUrl={artist.coverUrl}
                       coverId={artist.coverTrackId}
                       coverKey={artist.coverKey}
                       alt={artist.name}
@@ -335,6 +337,7 @@ export function SearchView({
                     style={{ backgroundColor: getCoverTint(folder.coverKey) }}
                   >
                     <CoverArt
+                      coverUrl={folder.coverUrl}
                       coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                       fallbackCoverId={folder.coverTrackId}
                       coverKey={folder.coverKey}
@@ -372,6 +375,7 @@ export function SearchView({
                   >
                     <div className="relative mb-3">
                       <CoverArt
+                        coverUrl={artist.coverUrl}
                         coverId={artist.coverTrackId}
                         coverKey={artist.coverKey}
                         alt={artist.name}
@@ -414,6 +418,7 @@ export function SearchView({
                     className="p-3 rounded-lg bg-[#131317] hover:bg-[#1C1C22] text-left cursor-pointer transition-colors"
                   >
                     <CoverArt
+                      coverUrl={folder.coverUrl}
                       coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                       fallbackCoverId={folder.coverTrackId}
                       coverKey={folder.coverKey}

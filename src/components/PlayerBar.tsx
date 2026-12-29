@@ -134,6 +134,12 @@ export function PlayerBar({
   const ensureAudioGraph = useCallback(() => {
     const audio = audioRef.current;
     if (!audio) return;
+    // Only attach Web Audio source when playing a local blob URL (or already attached),
+    // preventing CORS from silencing remote cloud audio streams without CORS headers.
+    const isLocalBlob = Boolean(streamUrl && streamUrl.startsWith('blob:'));
+    if (!audioCtxRef.current && !isLocalBlob) {
+      return;
+    }
 
     try {
       if (!audioCtxRef.current) {
@@ -185,7 +191,7 @@ export function PlayerBar({
     } catch {
       // Fallback: continue native HTMLAudioElement playback without EQ
     }
-  }, [applyEqToGraph, eq]);
+  }, [applyEqToGraph, eq, streamUrl]);
 
   // Persist & apply EQ changes
   useEffect(() => {
@@ -390,6 +396,8 @@ export function PlayerBar({
         {currentTrack ? (
           <>
             <CoverArt
+              coverUrl={currentTrack.coverUrl}
+              fallbackCoverUrl={currentFolder?.coverUrl}
               coverId={currentTrack.hasCover ? currentTrack.id : undefined}
               fallbackCoverId={
                 currentFolder?.hasCover

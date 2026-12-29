@@ -17,15 +17,19 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { testFirestoreConnection } from './lib/firebase';
 import {
-  deletePlaylistById,
-  deleteTrackWithBlob,
-  getAudioBlob,
-  loadAllLocalData,
-  saveFolder,
-  savePlaylist,
-  setTrackLiked,
-} from './lib/localDb';
+  deleteCloudPlaylist,
+  deleteCloudTrack,
+  saveCloudPlaylist,
+  setCloudTrackLiked,
+  subscribeAccessList,
+  subscribeFolders,
+  subscribeTracks,
+  subscribeUserLikes,
+  subscribeUserPlaylists,
+  updateCloudFolder,
+} from './lib/cloudDb';
 import {
   initGoogleAuth,
   mapGoogleAuthError,
@@ -62,9 +66,9 @@ import { GoogleSignInButton } from './components/GoogleSignInButton';
 const MAX_PLAYLIST_TRACKS = 100;
 
 function MscplayApp() {
-  const [dbReady, setDbReady] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
 
-  // Google Sign-In state (only OWNER_EMAIL can upload/edit/delete files)
+  // Google Sign-In state
   const [googleUser, setGoogleUser] = useState<GoogleUserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
@@ -72,12 +76,13 @@ function MscplayApp() {
   const pendingAdminViewRef = useRef<NavView | null>(null);
   const isAdmin = Boolean(googleUser?.isOwner);
 
-  // Local IndexedDB state
+  // Cloud Firestore state (shared folders & tracks across all devices)
   const [folders, setFolders] = useState<MusicFolder[]>([]);
   const [tracks, setTracks] = useState<MusicTrack[]>([]);
   const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [likedIds, setLikedIds] = useState<Set<string>>(new Set());
   const [members, setMembers] = useState<LocalMember[]>([]);
+  const [loadingLibrary, setLoadingLibrary] = useState(false);
 
   // Navigation & UI state
   const [view, setView] = useState<NavView>({ type: 'home' });
@@ -99,7 +104,6 @@ function MscplayApp() {
   const [streamUrl, setStreamUrl] = useState<string | null>(null);
   const [loadingStream, setLoadingStream] = useState(false);
   const [streamError, setStreamError] = useState<string | null>(null);
-  const activeBlobUrlRef = useRef<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   const notify = useCallback((message: string) => {
@@ -108,45 +112,76 @@ function MscplayApp() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
-  const refreshData = useCallback(async () => {
-    try {
-      const snap = await loadAllLocalData();
-      setFolders(snap.folders);
-      setTracks(snap.tracks);
-      setPlaylists(snap.playlists);
-      setLikedIds(new Set(snap.likedIds));
-      setMembers(snap.members);
-    } catch (err) {
-      console.error('Erro ao carregar dados do navegador:', err);
-    } finally {
-      setDbReady(true);
-    }
-  }, []);
-
   useEffect(() => {
-    void refreshData();
-  }, [refreshData]);
+    void testFirestoreConnection();
+  }, []);
 
   useEffect(() => {
     const unsubscribe = initGoogleAuth((profile) => {
       setGoogleUser(profile);
-      if (profile && !profile.isOwner) {
-        setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
-      } else if (!profile) {
+      setAuthReady(true);
+      if (!profile || !profile.isOwner) {
         setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
       }
     });
     return unsubscribe;
   }, []);
 
-  // Revoke object URL on unmount
+  // Subscribe to shared cloud folders, tracks, and user playlists/likes when signed in
+  const activeUid = googleUser?.uid || null;
   useEffect(() => {
-    return () => {
-      if (activeBlobUrlRef.current) {
-        URL.revokeObjectURL(activeBlobUrlRef.current);
-      }
+    if (!authReady || !activeUid) {
+      setFolders([]);
+      setTracks([]);
+      setPlaylists([]);
+      setLikedIds(new Set());
+      setMembers([]);
+      setLoadingLibrary(false);
+      return;
+    }
+
+    setLoadingLibrary(true);
+    let foldersLoaded = false;
+    let tracksLoaded = false;
+    const markDone = () => {
+      if (foldersLoaded && tracksLoaded) setLoadingLibrary(false);
     };
-  }, []);
+
+    const unsubFolders = subscribeFolders(
+      (list) => {
+        setFolders(list);
+        foldersLoaded = true;
+        markDone();
+      },
+      (msg) => notify(msg)
+    );
+    const unsubTracks = subscribeTracks(
+      (list) => {
+        setTracks(list);
+        tracksLoaded = true;
+        markDone();
+      },
+      (msg) => notify(msg)
+    );
+    const unsubPlaylists = subscribeUserPlaylists(activeUid, setPlaylists);
+    const unsubLikes = subscribeUserLikes(activeUid, (ids) => setLikedIds(new Set(ids)));
+
+    return () => {
+      unsubFolders();
+      unsubTracks();
+      unsubPlaylists();
+      unsubLikes();
+    };
+  }, [authReady, activeUid, notify]);
+
+  // Admin-only access list subscription
+  useEffect(() => {
+    if (!authReady || !isAdmin) {
+      setMembers([]);
+      return;
+    }
+    return subscribeAccessList(setMembers);
+  }, [authReady, isAdmin]);
 
   // Shortcut '/' opens Search view
   useEffect(() => {
@@ -192,7 +227,10 @@ function MscplayApp() {
       if (existing) {
         existing.trackCount += 1;
         existing.tracks.push(track);
-        if (!existing.coverTrackId && track.hasCover) {
+        if (!existing.coverUrl && track.coverUrl) {
+          existing.coverUrl = track.coverUrl;
+          existing.coverTrackId = track.id;
+        } else if (!existing.coverTrackId && track.hasCover) {
           existing.coverTrackId = track.id;
         }
       } else {
@@ -200,6 +238,7 @@ function MscplayApp() {
         map.set(key, {
           name: rawName,
           trackCount: 1,
+          coverUrl: track.coverUrl || folder?.coverUrl,
           coverTrackId: track.hasCover ? track.id : folder?.coverTrackId,
           coverKey: folder?.coverKey,
           tracks: [track],
@@ -250,21 +289,7 @@ function MscplayApp() {
     }
   }, [notify]);
 
-  const handleGoogleSignOut = useCallback(async () => {
-    await signOutGoogle();
-    setGoogleUser(null);
-    pendingAdminViewRef.current = null;
-    setAuthError(null);
-    setAdminAuthOpen(false);
-    setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
-    notify('Você saiu da sua conta Google.');
-  }, [notify]);
-
   const clearPlayback = useCallback(() => {
-    if (activeBlobUrlRef.current) {
-      URL.revokeObjectURL(activeBlobUrlRef.current);
-      activeBlobUrlRef.current = null;
-    }
     setStreamUrl(null);
     setCurrentTrack(null);
     setQueue([]);
@@ -272,22 +297,25 @@ function MscplayApp() {
     setStreamError(null);
   }, []);
 
+  const handleGoogleSignOut = useCallback(async () => {
+    await signOutGoogle();
+    clearPlayback();
+    setGoogleUser(null);
+    pendingAdminViewRef.current = null;
+    setAuthError(null);
+    setAdminAuthOpen(false);
+    setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
+    notify('Você saiu da sua conta Google.');
+  }, [clearPlayback, notify]);
+
   const loadLocalAudioForTrack = useCallback(async (track: MusicTrack) => {
     setLoadingStream(true);
     setStreamError(null);
     try {
-      const blob = await getAudioBlob(track.id);
-      if (!blob) {
-        throw new Error('Arquivo de áudio não encontrado no navegador.');
+      if (!track.audioUrl || !track.audioUrl.startsWith('https://')) {
+        throw new Error('Link de áudio indisponível para esta faixa.');
       }
-
-      if (activeBlobUrlRef.current) {
-        URL.revokeObjectURL(activeBlobUrlRef.current);
-      }
-
-      const url = URL.createObjectURL(blob);
-      activeBlobUrlRef.current = url;
-      setStreamUrl(url);
+      setStreamUrl(track.audioUrl);
     } catch (err) {
       setStreamError(err instanceof Error ? err.message : 'Erro ao carregar áudio.');
       setIsPlaying(false);
@@ -348,16 +376,11 @@ function MscplayApp() {
 
   const handleToggleLike = useCallback(
     async (trackId: string) => {
+      if (!activeUid) return;
       const nextLiked = !likedIds.has(trackId);
-      await setTrackLiked(trackId, nextLiked);
-      setLikedIds((prev) => {
-        const copy = new Set(prev);
-        if (nextLiked) copy.add(trackId);
-        else copy.delete(trackId);
-        return copy;
-      });
+      await setCloudTrackLiked(activeUid, trackId, nextLiked);
     },
-    [likedIds]
+    [activeUid, likedIds]
   );
 
   const handleAddToQueue = useCallback(
@@ -373,6 +396,7 @@ function MscplayApp() {
 
   const handleAddToPlaylist = useCallback(
     async (playlistId: string, trackId: string) => {
+      if (!activeUid) return;
       const pl = playlists.find((p) => p.id === playlistId);
       if (!pl) return;
       if (pl.trackIds.includes(trackId)) {
@@ -388,24 +412,22 @@ function MscplayApp() {
         trackIds: [...pl.trackIds, trackId],
         updatedAt: Date.now(),
       };
-      await savePlaylist(updated);
-      setPlaylists((prev) => prev.map((p) => (p.id === playlistId ? updated : p)));
+      await saveCloudPlaylist(activeUid, updated);
       notify(`Adicionada à playlist "${pl.name}".`);
     },
-    [playlists, notify]
+    [activeUid, playlists, notify]
   );
 
   const handleDeleteTrack = useCallback(
     async (track: MusicTrack) => {
       if (!isAdmin) return;
-      await deleteTrackWithBlob(track);
+      await deleteCloudTrack(track);
       if (currentTrack?.id === track.id) {
         clearPlayback();
       }
-      await refreshData();
       notify(`"${track.title}" removida.`);
     },
-    [isAdmin, currentTrack, clearPlayback, refreshData, notify]
+    [isAdmin, currentTrack, clearPlayback, notify]
   );
 
   const handleCreatePlaylist = async (data: {
@@ -413,9 +435,11 @@ function MscplayApp() {
     description: string;
     coverKey: CoverKey;
   }) => {
+    if (!activeUid) return;
     const now = Date.now();
     const pl: Playlist = {
       id: createSafeId('pls'),
+      ownerUid: activeUid,
       name: data.name,
       description: data.description,
       coverKey: data.coverKey,
@@ -423,8 +447,7 @@ function MscplayApp() {
       createdAt: now,
       updatedAt: now,
     };
-    await savePlaylist(pl);
-    await refreshData();
+    await saveCloudPlaylist(activeUid, pl);
     setView({ type: 'playlist', playlistId: pl.id });
     notify(`Playlist "${data.name}" criada.`);
   };
@@ -435,14 +458,11 @@ function MscplayApp() {
     coverKey: CoverKey;
   }) => {
     if (!isAdmin || !editingFolder) return;
-    await saveFolder({
-      ...editingFolder,
+    await updateCloudFolder(editingFolder.id, {
       name: data.name,
       description: data.description,
       coverKey: data.coverKey,
-      updatedAt: Date.now(),
     });
-    await refreshData();
     notify('Pasta atualizada.');
   };
 
@@ -451,21 +471,20 @@ function MscplayApp() {
     description: string;
     coverKey: CoverKey;
   }) => {
-    if (!editingPlaylist) return;
-    await savePlaylist({
+    if (!activeUid || !editingPlaylist) return;
+    await saveCloudPlaylist(activeUid, {
       ...editingPlaylist,
       name: data.name,
       description: data.description,
       coverKey: data.coverKey,
       updatedAt: Date.now(),
     });
-    await refreshData();
     notify('Playlist atualizada.');
   };
 
   const handleDeletePlaylist = async (pl: Playlist) => {
-    await deletePlaylistById(pl.id);
-    await refreshData();
+    if (!activeUid) return;
+    await deleteCloudPlaylist(activeUid, pl.id);
     setView({ type: 'library' });
     notify(`Playlist "${pl.name}" excluída.`);
   };
@@ -484,12 +503,48 @@ function MscplayApp() {
     [tracks, likedIds]
   );
 
-  if (!dbReady) {
+  if (!authReady) {
     return (
       <div className="h-screen w-full bg-[#0A0A0C] flex items-center justify-center">
         <span className="font-[family-name:var(--font-display)] text-2xl font-bold tracking-tight text-white">
-          Mscplay
+          Msc<span className="text-[#E50914]">play</span>
         </span>
+      </div>
+    );
+  }
+
+  // Signed-out gate: sign in with Google to access the shared cloud library across devices
+  if (!googleUser) {
+    return (
+      <div className="min-h-screen w-full bg-[#0A0A0C] flex items-center justify-center p-6 relative overflow-hidden">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -top-40 left-1/2 -translate-x-1/2 w-[640px] h-[420px] rounded-full opacity-25 blur-3xl"
+          style={{ background: 'radial-gradient(circle, #E50914 0%, transparent 70%)' }}
+        />
+        <div className="relative w-full max-w-md rounded-2xl border border-white/10 bg-[#131317]/95 p-8 sm:p-10 shadow-2xl text-center space-y-6">
+          <div className="font-[family-name:var(--font-display)] text-3xl font-bold tracking-tight text-white">
+            Msc<span className="text-[#E50914]">play</span>
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-xl font-semibold text-white">Ouça suas músicas em qualquer lugar</h1>
+            <p className="text-sm text-[#A1A1AA] leading-relaxed">
+              Entre com sua conta Google para acessar todas as pastas enviadas, criar suas playlists e ouvir de qualquer dispositivo.
+            </p>
+          </div>
+          {authError && (
+            <p className="text-xs text-[#FF4D58] leading-relaxed" role="alert">
+              {authError}
+            </p>
+          )}
+          <div className="flex justify-center pt-1">
+            <GoogleSignInButton
+              onClick={() => void handleGoogleSignIn()}
+              loading={authLoading}
+              fullWidth
+            />
+          </div>
+        </div>
       </div>
     );
   }
@@ -652,6 +707,7 @@ function MscplayApp() {
                 }`}
               >
                 <CoverArt
+                  coverUrl={folder.coverUrl}
                   coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                   fallbackCoverId={folder.coverTrackId}
                   coverKey={folder.coverKey}
@@ -681,6 +737,7 @@ function MscplayApp() {
                 }`}
               >
                 <CoverArt
+                  coverUrl={firstTrack?.coverUrl}
                   coverId={firstTrack?.id}
                   coverKey={pl.coverKey}
                   alt={pl.name}
@@ -844,17 +901,24 @@ function MscplayApp() {
                     {getGreetingPtBr()}
                   </h1>
 
-                  {folders.length === 0 ? (
+                  {loadingLibrary ? (
+                    <div className="mt-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {[1, 2, 3].map((n) => (
+                        <div
+                          key={n}
+                          className="h-16 rounded-md bg-[#16161B] animate-pulse"
+                        />
+                      ))}
+                    </div>
+                  ) : folders.length === 0 ? (
                     <div className="mt-8 rounded-xl border border-white/8 bg-[#131317] p-8 sm:p-12 text-center max-w-2xl">
                       <h2 className="text-xl font-semibold text-white">
                         A biblioteca ainda está vazia
                       </h2>
                       <p className="mt-2 text-sm text-[#A1A1AA] leading-relaxed">
                         {isAdmin
-                          ? 'Envie sua primeira pasta de músicas. As capas originais embutidas serão carregadas automaticamente e salvas neste navegador.'
-                          : googleUser
-                            ? 'Sua conta pode ouvir todas as músicas normalmente. Somente a conta administradora pode enviar pastas.'
-                            : 'Entre com o Google para ouvir todas as músicas adicionadas. Somente a conta administradora pode enviar pastas.'}
+                          ? 'Envie sua primeira pasta de músicas. Elas ficarão salvas na nuvem do app para qualquer conta conectada ouvir em outros dispositivos.'
+                          : 'Nenhuma pasta foi enviada ainda. Assim que o administrador adicionar músicas, elas aparecerão aqui automaticamente.'}
                       </p>
                       <div className="mt-6 flex justify-center">
                         {isAdmin ? (
@@ -886,6 +950,7 @@ function MscplayApp() {
                             className="group relative flex items-center gap-4 bg-[#16161B] hover:bg-[#222229] rounded-md overflow-hidden transition-colors cursor-pointer pr-4"
                           >
                             <CoverArt
+                              coverUrl={folder.coverUrl}
                               coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                               fallbackCoverId={folder.coverTrackId}
                               coverKey={folder.coverKey}
@@ -938,6 +1003,7 @@ function MscplayApp() {
                           >
                             <div className="relative mb-3">
                               <CoverArt
+                                coverUrl={folder.coverUrl}
                                 coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                                 fallbackCoverId={folder.coverTrackId}
                                 coverKey={folder.coverKey}
@@ -984,6 +1050,7 @@ function MscplayApp() {
                           className="group p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors text-left cursor-pointer"
                         >
                           <CoverArt
+                            coverUrl={artist.coverUrl}
                             coverId={artist.coverTrackId}
                             coverKey={artist.coverKey}
                             alt={artist.name}
@@ -1057,6 +1124,7 @@ function MscplayApp() {
                   }}
                 >
                   <CoverArt
+                    coverUrl={activeArtist.coverUrl}
                     coverId={activeArtist.coverTrackId}
                     coverKey={activeArtist.coverKey}
                     alt={activeArtist.name}
@@ -1168,6 +1236,7 @@ function MscplayApp() {
                         className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
                       >
                         <CoverArt
+                          coverUrl={folder.coverUrl}
                           coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                           fallbackCoverId={folder.coverTrackId}
                           coverKey={folder.coverKey}
@@ -1195,6 +1264,7 @@ function MscplayApp() {
                           className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
                         >
                           <CoverArt
+                            coverUrl={firstCover?.coverUrl}
                             coverId={firstCover?.id}
                             coverKey={pl.coverKey}
                             alt={pl.name}
@@ -1291,6 +1361,7 @@ function MscplayApp() {
                   }}
                 >
                   <CoverArt
+                    coverUrl={activeFolder.coverUrl}
                     coverId={
                       activeFolder.hasCover
                         ? `folder:${activeFolder.id}`
@@ -1411,7 +1482,7 @@ function MscplayApp() {
               <div className="max-w-xl mx-auto px-6 py-20 text-center space-y-4">
                 <h1 className="text-xl font-semibold text-white">Pasta não encontrada</h1>
                 <p className="text-sm text-[#A1A1AA]">
-                  Esta pasta foi removida do banco de dados do navegador.
+                  Esta pasta foi removida do app.
                 </p>
                 <button
                   type="button"
@@ -1432,6 +1503,7 @@ function MscplayApp() {
                   }}
                 >
                   <CoverArt
+                    coverUrl={activePlaylistTracks.find((t) => t.coverUrl)?.coverUrl}
                     coverId={
                       activePlaylistTracks.find((t) => t.hasCover)?.id
                     }
@@ -1515,7 +1587,6 @@ function MscplayApp() {
                 folders={folders}
                 tracks={tracks}
                 members={members}
-                onRefreshData={refreshData}
                 onNotify={notify}
                 onOpenFolder={(folderId) => navigate({ type: 'folder', folderId })}
                 onClearPlayback={clearPlayback}

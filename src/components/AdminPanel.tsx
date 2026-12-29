@@ -23,15 +23,15 @@ import {
 } from '../lib/covers';
 import { extractAudioMetadata, isSupportedAudioFile } from '../lib/audioMeta';
 import {
-  clearAllLocalData,
-  deleteFolderWithTracks,
-  deleteMemberById,
-  getBrowserStorageStats,
-  saveCoverBlob,
-  saveFolder,
-  saveMember,
-  saveTrackWithBlob,
-} from '../lib/localDb';
+  createCloudFolder,
+  deleteCloudFolder,
+  deleteCloudMember,
+  incrementFolderStats,
+  mapStorageError,
+  saveCloudMember,
+  uploadFolderCover,
+  uploadTrackToCloud,
+} from '../lib/cloudDb';
 import type {
   AccessStatus,
   CoverKey,
@@ -58,7 +58,6 @@ interface AdminPanelProps {
   folders: MusicFolder[];
   tracks: MusicTrack[];
   members: LocalMember[];
-  onRefreshData: () => Promise<void>;
   onNotify: (message: string) => void;
   onOpenFolder: (folderId: string) => void;
   onClearPlayback: () => void;
@@ -138,7 +137,6 @@ export function AdminPanel({
   folders,
   tracks,
   members,
-  onRefreshData,
   onNotify,
   onOpenFolder,
   onClearPlayback,
@@ -159,16 +157,11 @@ export function AdminPanel({
   const [queue, setQueue] = useState<UploadQueueItem[]>([]);
   const [saving, setSaving] = useState(false);
   const [dragActive, setDragActive] = useState(false);
-  const [storageStats, setStorageStats] = useState<{
-    fileCount: number;
-    totalBytes: number;
-    quotaBytes: number | null;
-  } | null>(null);
   const [confirmDeleteFolderId, setConfirmDeleteFolderId] = useState<string | null>(null);
   const [deletingFolderId, setDeletingFolderId] = useState<string | null>(null);
-  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [uploadErrorBanner, setUploadErrorBanner] = useState<string | null>(null);
 
-  // Local access list state
+  // Access list state
   const [memberName, setMemberName] = useState('');
   const [memberEmail, setMemberEmail] = useState('');
   const [memberNote, setMemberNote] = useState('');
@@ -180,11 +173,8 @@ export function AdminPanel({
     }
   }, [folders, selectedFolderId]);
 
-  useEffect(() => {
-    if (tab === 'upload') {
-      void getBrowserStorageStats().then(setStorageStats);
-    }
-  }, [tab, tracks.length]);
+  const totalCloudBytes = tracks.reduce((sum, t) => sum + (t.fileSize || 0), 0);
+  const totalCloudDuration = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
 
   useEffect(() => {
     return () => {
@@ -245,11 +235,12 @@ export function AdminPanel({
     stageFiles(files);
   };
 
-  const startSaveToBrowserDb = async () => {
+  const startSaveToCloud = async () => {
     const pendingItems = queue.filter((q) => q.status === 'pending' || q.status === 'error');
     if (pendingItems.length === 0) return;
 
     setSaving(true);
+    setUploadErrorBanner(null);
 
     try {
       let targetFolder: MusicFolder;
@@ -261,32 +252,43 @@ export function AdminPanel({
         const cleanName = truncate(folderName.trim() || 'Nova Pasta de Músicas', 120);
         const now = Date.now();
         const folderId = createSafeId('fld');
-        targetFolder = {
+        let uploadedCover: { coverUrl: string; coverPath: string } | undefined;
+
+        if (customCoverFile) {
+          try {
+            uploadedCover = await uploadFolderCover(folderId, customCoverFile);
+          } catch (err) {
+            const msg = mapStorageError(err);
+            setUploadErrorBanner(msg);
+            onNotify(msg);
+            return;
+          }
+        }
+
+        targetFolder = await createCloudFolder({
           id: folderId,
           name: cleanName,
           description: truncate(folderDesc.trim(), 300),
           coverKey,
-          hasCover: Boolean(customCoverFile),
+          hasCover: Boolean(uploadedCover),
+          ...(uploadedCover ? uploadedCover : {}),
           trackCount: 0,
           totalDuration: 0,
           createdAt: now,
           updatedAt: now,
-        };
-        if (customCoverFile) {
-          await saveCoverBlob(`folder:${folderId}`, customCoverFile);
-        }
-        await saveFolder(targetFolder);
+        });
       }
 
       let addedCount = 0;
       let addedDuration = 0;
       let extractedCovers = 0;
+      let firstCoverUrl = targetFolder.coverUrl;
       let firstCoverTrackId = targetFolder.coverTrackId;
 
       for (const item of pendingItems) {
         setQueue((prev) =>
           prev.map((q) =>
-            q.id === item.id ? { ...q, status: 'saving', progress: 25, error: undefined } : q
+            q.id === item.id ? { ...q, status: 'saving', progress: 5, error: undefined } : q
           )
         );
 
@@ -297,46 +299,45 @@ export function AdminPanel({
             targetFolder.trackCount + addedCount + 1
           );
 
-          setQueue((prev) =>
-            prev.map((q) => (q.id === item.id ? { ...q, progress: 65 } : q))
-          );
-
-          const hasCover = Boolean(meta.coverBlob);
-          const track: MusicTrack = {
-            id: createSafeId('trk'),
+          const trackId = createSafeId('trk');
+          const savedTrack = await uploadTrackToCloud({
+            trackId,
             folderId: targetFolder.id,
-            title: truncate(meta.title || item.file.name, 180),
-            artist: truncate(meta.artist || 'Artista desconhecido', 140),
-            album: truncate(meta.album || targetFolder.name, 140),
-            fileName: truncate(item.file.name, 240),
-            mimeType: truncate(item.file.type || 'audio/mpeg', 80),
-            fileSize: item.file.size,
+            file: item.file,
+            title: meta.title || item.file.name,
+            artist: meta.artist || 'Artista desconhecido',
+            album: meta.album || targetFolder.name,
             duration: meta.duration,
             trackNumber: meta.trackNumber,
-            relativePath: truncate(meta.relativePath, 300),
-            hasCover,
-            createdAt: Date.now(),
-          };
+            relativePath: meta.relativePath,
+            coverBlob: meta.coverBlob,
+            onProgress: (pct) => {
+              setQueue((prev) =>
+                prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q))
+              );
+            },
+          });
 
-          await saveTrackWithBlob(track, item.file, meta.coverBlob);
-
-          if (hasCover) {
+          if (savedTrack.hasCover && savedTrack.coverUrl) {
             extractedCovers += 1;
-            if (!firstCoverTrackId) {
-              firstCoverTrackId = track.id;
+            if (!firstCoverUrl) {
+              firstCoverUrl = savedTrack.coverUrl;
+              firstCoverTrackId = savedTrack.id;
             }
           }
 
           addedCount += 1;
-          addedDuration += meta.duration;
+          addedDuration += savedTrack.duration;
 
           setQueue((prev) =>
             prev.map((q) =>
               q.id === item.id
                 ? {
                     ...q,
-                    title: meta.title,
-                    artist: hasCover ? `${meta.artist} · Capa original` : meta.artist,
+                    title: savedTrack.title,
+                    artist: savedTrack.hasCover
+                      ? `${savedTrack.artist} · Capa original`
+                      : savedTrack.artist,
                     progress: 100,
                     status: 'done',
                   }
@@ -344,10 +345,8 @@ export function AdminPanel({
             )
           );
         } catch (err) {
-          const message =
-            err instanceof Error
-              ? err.message
-              : 'Erro ao salvar no banco de dados do navegador.';
+          const message = mapStorageError(err);
+          setUploadErrorBanner(message);
           setQueue((prev) =>
             prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: message } : q))
           );
@@ -355,24 +354,22 @@ export function AdminPanel({
       }
 
       if (addedCount > 0) {
-        await saveFolder({
-          ...targetFolder,
-          coverTrackId: firstCoverTrackId,
-          trackCount: targetFolder.trackCount + addedCount,
-          totalDuration: targetFolder.totalDuration + addedDuration,
-          updatedAt: Date.now(),
-        });
+        await incrementFolderStats(
+          targetFolder.id,
+          addedCount,
+          addedDuration,
+          !targetFolder.coverUrl ? firstCoverUrl : undefined,
+          !targetFolder.coverTrackId ? firstCoverTrackId : undefined
+        );
 
-        await onRefreshData();
         onNotify(
           extractedCovers > 0
-            ? `${addedCount} música${addedCount > 1 ? 's' : ''} salva${addedCount > 1 ? 's' : ''} (${extractedCovers} com capa original).`
-            : `${addedCount} música${addedCount > 1 ? 's' : ''} salva${addedCount > 1 ? 's' : ''} em "${targetFolder.name}".`
+            ? `${addedCount} música${addedCount > 1 ? 's' : ''} enviada${addedCount > 1 ? 's' : ''} (${extractedCovers} com capa original).`
+            : `${addedCount} música${addedCount > 1 ? 's' : ''} enviada${addedCount > 1 ? 's' : ''} para "${targetFolder.name}".`
         );
         setFolderName('');
         setFolderDesc('');
         handleCustomCoverPick(null);
-        void getBrowserStorageStats().then(setStorageStats);
       }
     } finally {
       setSaving(false);
@@ -382,24 +379,14 @@ export function AdminPanel({
   const handleDeleteFolder = async (folder: MusicFolder) => {
     setDeletingFolderId(folder.id);
     try {
-      await deleteFolderWithTracks(folder.id);
-      await onRefreshData();
+      const fTracks = tracks.filter((t) => t.folderId === folder.id);
+      await deleteCloudFolder(folder, fTracks);
+      onClearPlayback();
       setConfirmDeleteFolderId(null);
-      onNotify(`Pasta "${folder.name}" removida do navegador.`);
-      void getBrowserStorageStats().then(setStorageStats);
+      onNotify(`Pasta "${folder.name}" removida do app.`);
     } finally {
       setDeletingFolderId(null);
     }
-  };
-
-  const handleClearAll = async () => {
-    await clearAllLocalData();
-    onClearPlayback();
-    await onRefreshData();
-    setConfirmClearAll(false);
-    setQueue([]);
-    void getBrowserStorageStats().then(setStorageStats);
-    onNotify('Banco de dados do navegador limpo.');
   };
 
   const handleAddMember = async (e: FormEvent) => {
@@ -418,7 +405,7 @@ export function AdminPanel({
 
     setMemberError(null);
     const now = Date.now();
-    await saveMember({
+    await saveCloudMember({
       id: createSafeId('mem'),
       email: truncate(cleanEmail, 200),
       displayName: truncate(memberName.trim() || cleanEmail.split('@')[0], 120),
@@ -428,20 +415,18 @@ export function AdminPanel({
       createdAt: now,
       updatedAt: now,
     });
-    await onRefreshData();
     setMemberName('');
     setMemberEmail('');
     setMemberNote('');
-    onNotify(`${cleanEmail} adicionado à lista local.`);
+    onNotify(`${cleanEmail} adicionado à lista.`);
   };
 
   const handleMemberStatus = async (member: LocalMember, status: AccessStatus) => {
-    await saveMember({
+    await saveCloudMember({
       ...member,
       status,
       updatedAt: Date.now(),
     });
-    await onRefreshData();
     onNotify(
       status === 'approved'
         ? `Acesso liberado para ${member.displayName}.`
@@ -450,8 +435,7 @@ export function AdminPanel({
   };
 
   const handleDeleteMember = async (member: LocalMember) => {
-    await deleteMemberById(member.id);
-    await onRefreshData();
+    await deleteCloudMember(member.id);
     onNotify(`${member.displayName} removido da lista.`);
   };
 
@@ -464,7 +448,7 @@ export function AdminPanel({
         <div>
           <h1 className="text-3xl font-bold tracking-tight text-white">Área do Administrador</h1>
           <p className="mt-1.5 text-sm text-[#A1A1AA]">
-            As músicas e capas originais ficam salvas no banco de dados deste navegador. Todas as contas conectadas podem ouvir as faixas.
+            As pastas enviadas ficam salvas na nuvem do app e podem ser ouvidas em qualquer dispositivo por contas Google conectadas.
           </p>
         </div>
 
@@ -522,18 +506,28 @@ export function AdminPanel({
               </div>
             </div>
             <div>
-              <div className="text-xs text-[#A1A1AA]">Espaço usado</div>
+              <div className="text-xs text-[#A1A1AA]">Tamanho total</div>
               <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-white">
-                {storageStats ? formatFileSize(storageStats.totalBytes) : '—'}
+                {formatFileSize(totalCloudBytes)}
               </div>
             </div>
             <div>
-              <div className="text-xs text-[#A1A1AA]">Limite estimado</div>
+              <div className="text-xs text-[#A1A1AA]">Duração total</div>
               <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-white">
-                {storageStats?.quotaBytes ? formatFileSize(storageStats.quotaBytes) : 'Local'}
+                {formatTotalDuration(totalCloudDuration)}
               </div>
             </div>
           </div>
+
+          {uploadErrorBanner && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[#E50914]/40 bg-[#E50914]/10 px-4 py-3 text-xs text-[#FECACA] leading-relaxed flex items-start gap-2.5"
+            >
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#FF4D58]" />
+              <span>{uploadErrorBanner}</span>
+            </div>
+          )}
 
           {/* Target folder mode */}
           <section className="space-y-5">
@@ -771,7 +765,7 @@ export function AdminPanel({
                     <button
                       type="button"
                       disabled={saving || queue.every((q) => q.status === 'done')}
-                      onClick={startSaveToBrowserDb}
+                      onClick={() => void startSaveToCloud()}
                       className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
                     >
                       {saving ? (
@@ -779,7 +773,7 @@ export function AdminPanel({
                       ) : (
                         <Upload className="w-3.5 h-3.5" />
                       )}
-                      {saving ? 'Salvando...' : 'Salvar no navegador'}
+                      {saving ? 'Enviando...' : 'Enviar para o app'}
                     </button>
                   </div>
                 </div>
@@ -836,37 +830,7 @@ export function AdminPanel({
           {/* Existing folders management */}
           <section className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-base font-semibold text-white">Pastas salvas neste navegador</h2>
-              {folders.length > 0 && (
-                <div>
-                  {confirmClearAll ? (
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleClearAll}
-                        className="px-3 py-1 rounded-full bg-red-500/25 hover:bg-red-500/35 text-red-200 text-xs font-medium cursor-pointer"
-                      >
-                        Apagar tudo
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmClearAll(false)}
-                        className="text-xs text-[#A1A1AA] hover:text-white cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => setConfirmClearAll(true)}
-                      className="text-xs text-[#71717A] hover:text-red-400 transition-colors cursor-pointer"
-                    >
-                      Limpar banco local
-                    </button>
-                  )}
-                </div>
-              )}
+              <h2 className="text-base font-semibold text-white">Pastas salvas no app</h2>
             </div>
 
             {folders.length === 0 ? (
@@ -889,6 +853,7 @@ export function AdminPanel({
                         className="flex items-center gap-3 min-w-0 text-left cursor-pointer group"
                       >
                         <CoverArt
+                          coverUrl={folder.coverUrl}
                           coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
                           fallbackCoverId={folder.coverTrackId}
                           coverKey={folder.coverKey}
@@ -968,9 +933,9 @@ export function AdminPanel({
 
           <section className="space-y-3">
             <div>
-              <h2 className="text-base font-semibold text-white">Lista local de ouvintes</h2>
+              <h2 className="text-base font-semibold text-white">Lista de ouvintes</h2>
               <p className="text-xs text-[#A1A1AA] mt-0.5">
-                Registro local salvo neste navegador. Todas as contas conectadas podem ouvir as músicas; somente o administrador pode enviar pastas.
+                Registro salvo no app. Todas as contas Google conectadas em qualquer dispositivo podem ouvir as músicas enviadas; somente o administrador pode enviar pastas.
               </p>
             </div>
 

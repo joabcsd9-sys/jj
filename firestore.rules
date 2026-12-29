@@ -1,0 +1,244 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'joabcsd9@gmail.com';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 80 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCoverKey(k) {
+      return k is string && k in ['vinyl', 'acoustic', 'night', 'synth', 'liked'];
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string && url.size() >= 1 && url.size() <= 1200 && url.matches('^https://.*$');
+    }
+
+    function isValidOptionalUrl(data, field) {
+      return !(field in data) || data[field] == '' || isValidHttpsUrl(data[field]);
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidFolder(data, folderId) {
+      return data.keys().hasAll([
+        'id', 'name', 'description', 'coverKey', 'trackCount',
+        'totalDuration', 'visibility', 'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'name', 'description', 'coverKey', 'coverUrl', 'coverPath',
+        'coverTrackId', 'trackCount', 'totalDuration', 'visibility',
+        'createdByUid', 'createdAt', 'updatedAt'
+      ])
+      && data.id == folderId
+      && isValidId(data.id)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.description is string && data.description.size() <= 300
+      && isValidCoverKey(data.coverKey)
+      && isValidOptionalUrl(data, 'coverUrl')
+      && isValidOptionalString(data, 'coverPath', 240)
+      && isValidOptionalString(data, 'coverTrackId', 80)
+      && data.trackCount is number && data.trackCount >= 0 && data.trackCount <= 50000
+      && data.totalDuration is number && data.totalDuration >= 0 && data.totalDuration <= 100000000
+      && data.visibility == 'shared'
+      && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+      && data.createdAt is number && data.createdAt >= 0
+      && data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    function isValidTrack(data, trackId) {
+      return data.keys().hasAll([
+        'id', 'folderId', 'title', 'artist', 'album', 'fileName', 'mimeType',
+        'fileSize', 'duration', 'trackNumber', 'relativePath', 'audioUrl',
+        'audioPath', 'hasCover', 'visibility', 'uploadedByUid', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'folderId', 'title', 'artist', 'album', 'fileName', 'mimeType',
+        'fileSize', 'duration', 'trackNumber', 'relativePath', 'audioUrl',
+        'audioPath', 'coverUrl', 'coverPath', 'hasCover', 'visibility',
+        'uploadedByUid', 'createdAt'
+      ])
+      && data.id == trackId
+      && isValidId(data.id)
+      && isValidId(data.folderId)
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 180
+      && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 140
+      && data.album is string && data.album.size() <= 140
+      && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240
+      && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 80
+      && data.fileSize is number && data.fileSize >= 0 && data.fileSize <= 500000000
+      && data.duration is number && data.duration >= 0 && data.duration <= 86400
+      && data.trackNumber is number && data.trackNumber >= 0 && data.trackNumber <= 50000
+      && data.relativePath is string && data.relativePath.size() <= 300
+      && isValidHttpsUrl(data.audioUrl)
+      && data.audioPath is string && data.audioPath.size() >= 1 && data.audioPath.size() <= 240
+      && isValidOptionalUrl(data, 'coverUrl')
+      && isValidOptionalString(data, 'coverPath', 240)
+      && data.hasCover is bool
+      && data.visibility == 'shared'
+      && data.uploadedByUid is string && data.uploadedByUid.size() >= 1 && data.uploadedByUid.size() <= 128
+      && data.createdAt is number && data.createdAt >= 0;
+    }
+
+    function isValidPlaylist(data, playlistId, userId) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'name', 'description', 'coverKey', 'trackIds', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'id', 'ownerUid', 'name', 'description', 'coverKey', 'trackIds', 'createdAt', 'updatedAt'
+      ])
+      && data.id == playlistId
+      && isValidId(data.id)
+      && data.ownerUid == userId
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+      && data.description is string && data.description.size() <= 300
+      && isValidCoverKey(data.coverKey)
+      && data.trackIds is list
+      && data.trackIds.size() <= 100
+      && (data.trackIds.size() == 0 || (data.trackIds[0] is string && data.trackIds[0].size() <= 80))
+      && data.createdAt is number && data.createdAt >= 0
+      && data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    function isValidLike(data, trackId, userId) {
+      return data.keys().hasAll(['trackId', 'ownerUid', 'createdAt'])
+      && data.keys().hasOnly(['trackId', 'ownerUid', 'createdAt'])
+      && data.trackId == trackId
+      && isValidId(data.trackId)
+      && data.ownerUid == userId
+      && data.createdAt is number && data.createdAt >= 0;
+    }
+
+    function isValidAccessMember(data, memberId) {
+      return data.keys().hasAll(['id', 'email', 'displayName', 'note', 'role', 'status', 'createdAt', 'updatedAt'])
+      && data.keys().hasOnly(['id', 'email', 'displayName', 'note', 'role', 'status', 'createdAt', 'updatedAt'])
+      && data.id == memberId
+      && isValidId(data.id)
+      && data.email is string && data.email.size() >= 3 && data.email.size() <= 200
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+      && data.note is string && data.note.size() <= 160
+      && data.role in ['admin', 'listener']
+      && data.status in ['pending', 'approved', 'revoked']
+      && data.createdAt is number && data.createdAt >= 0
+      && data.updatedAt is number && data.updatedAt >= 0;
+    }
+
+    // Shared music folders: readable by all signed-in accounts, writable only by admin
+    match /folders/{folderId} {
+      allow get: if isSignedIn() && isValidId(folderId);
+      allow list: if isSignedIn() && resource.data.visibility == 'shared';
+      allow create: if isAdmin()
+        && isValidId(folderId)
+        && isValidFolder(request.resource.data, folderId)
+        && request.resource.data.createdByUid == request.auth.uid;
+      allow update: if isAdmin()
+        && isValidId(folderId)
+        && isValidFolder(request.resource.data, folderId)
+        && request.resource.data.createdByUid == resource.data.createdByUid
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'description', 'coverKey', 'coverUrl', 'coverPath',
+          'coverTrackId', 'trackCount', 'totalDuration', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(folderId);
+    }
+
+    // Shared audio tracks: readable by all signed-in accounts, writable only by admin
+    match /tracks/{trackId} {
+      allow get: if isSignedIn() && isValidId(trackId);
+      allow list: if isSignedIn() && resource.data.visibility == 'shared';
+      allow create: if isAdmin()
+        && isValidId(trackId)
+        && isValidTrack(request.resource.data, trackId)
+        && request.resource.data.uploadedByUid == request.auth.uid
+        && exists(/databases/$(database)/documents/folders/$(request.resource.data.folderId));
+      allow update: if isAdmin()
+        && isValidId(trackId)
+        && isValidTrack(request.resource.data, trackId)
+        && request.resource.data.uploadedByUid == resource.data.uploadedByUid
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'title', 'artist', 'album', 'trackNumber', 'coverUrl', 'coverPath', 'hasCover'
+        ]);
+      allow delete: if isAdmin() && isValidId(trackId);
+    }
+
+    // Private per-user playlists
+    match /users/{userId}/playlists/{playlistId} {
+      allow get: if isOwner(userId) && isValidId(playlistId);
+      allow list: if isOwner(userId) && resource.data.ownerUid == userId;
+      allow create: if isOwner(userId)
+        && isValidId(playlistId)
+        && isValidPlaylist(request.resource.data, playlistId, userId);
+      allow update: if isOwner(userId)
+        && isValidId(playlistId)
+        && isValidPlaylist(request.resource.data, playlistId, userId)
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'name', 'description', 'coverKey', 'trackIds', 'updatedAt'
+        ]);
+      allow delete: if isOwner(userId) && isValidId(playlistId);
+    }
+
+    // Private per-user liked tracks
+    match /users/{userId}/likes/{trackId} {
+      allow get: if isOwner(userId) && isValidId(trackId);
+      allow list: if isOwner(userId) && resource.data.ownerUid == userId;
+      allow create: if isOwner(userId)
+        && isValidId(trackId)
+        && isValidLike(request.resource.data, trackId, userId);
+      allow update: if false;
+      allow delete: if isOwner(userId) && isValidId(trackId);
+    }
+
+    // Admin-only access list (contains listener email PII)
+    match /accessList/{memberId} {
+      allow get: if isAdmin() && isValidId(memberId);
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(memberId)
+        && isValidAccessMember(request.resource.data, memberId);
+      allow update: if isAdmin()
+        && isValidId(memberId)
+        && isValidAccessMember(request.resource.data, memberId)
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName', 'note', 'status', 'updatedAt'
+        ]);
+      allow delete: if isAdmin() && isValidId(memberId);
+    }
+
+    // Connection test probe
+    match /test/connection {
+      allow get: if isSignedIn();
+      allow list, create, update, delete: if false;
+    }
+
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

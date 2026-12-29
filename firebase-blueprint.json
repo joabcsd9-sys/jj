@@ -1,0 +1,117 @@
+{
+  "entities": {
+    "MusicFolder": {
+      "title": "MusicFolder",
+      "description": "Shared music folder uploaded by the administrator and readable by all signed-in accounts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "coverKey": { "type": "string", "enum": ["vinyl", "acoustic", "night", "synth", "liked"] },
+        "coverUrl": { "type": "string", "maxLength": 1200 },
+        "coverPath": { "type": "string", "maxLength": 240 },
+        "coverTrackId": { "type": "string", "maxLength": 80 },
+        "trackCount": { "type": "number" },
+        "totalDuration": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["shared"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "name", "description", "coverKey", "trackCount", "totalDuration", "visibility", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "MusicTrack": {
+      "title": "MusicTrack",
+      "description": "Shared audio track metadata pointing to cloud-hosted audio and optional original embedded cover.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "artist": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "album": { "type": "string", "maxLength": 140 },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "mimeType": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fileSize": { "type": "number" },
+        "duration": { "type": "number" },
+        "trackNumber": { "type": "number" },
+        "relativePath": { "type": "string", "maxLength": 300 },
+        "audioUrl": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "audioPath": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "coverUrl": { "type": "string", "maxLength": 1200 },
+        "coverPath": { "type": "string", "maxLength": 240 },
+        "hasCover": { "type": "boolean" },
+        "visibility": { "type": "string", "enum": ["shared"] },
+        "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "folderId", "title", "artist", "album", "fileName", "mimeType", "fileSize", "duration", "trackNumber", "relativePath", "audioUrl", "audioPath", "hasCover", "visibility", "uploadedByUid", "createdAt"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "Personal playlist owned by a single signed-in user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 300 },
+        "coverKey": { "type": "string", "enum": ["vinyl", "acoustic", "night", "synth", "liked"] },
+        "trackIds": { "type": "array" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "ownerUid", "name", "description", "coverKey", "trackIds", "createdAt", "updatedAt"]
+    },
+    "LikedTrack": {
+      "title": "LikedTrack",
+      "description": "Track bookmarked as liked by a single signed-in user.",
+      "type": "object",
+      "properties": {
+        "trackId": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["trackId", "ownerUid", "createdAt"]
+    },
+    "AccessMember": {
+      "title": "AccessMember",
+      "description": "Admin-only listener record containing email PII.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 200 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "note": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["admin", "listener"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "revoked"] },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "email", "displayName", "note", "role", "status", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/MusicFolder" },
+      "description": "Shared folders uploaded by admin; all signed-in accounts can read."
+    },
+    "/tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/MusicTrack" },
+      "description": "Shared tracks uploaded by admin; all signed-in accounts can read."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "#/entities/Playlist" },
+      "description": "Private playlists owned by userId."
+    },
+    "/users/{userId}/likes/{trackId}": {
+      "schema": { "$ref": "#/entities/LikedTrack" },
+      "description": "Private liked tracks owned by userId."
+    },
+    "/accessList/{memberId}": {
+      "schema": { "$ref": "#/entities/AccessMember" },
+      "description": "Admin-only listener list (contains email PII)."
+    }
+  }
+}

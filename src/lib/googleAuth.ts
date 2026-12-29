@@ -1,13 +1,11 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   signOut,
   type User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth, FIREBASE_PROJECT_ID } from './firebase';
 
 export const OWNER_EMAIL = 'joabcsd9@gmail.com';
 
@@ -15,9 +13,6 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/userinfo.profile',
 ];
-
-const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
-const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 for (const scope of SCOPES) {
@@ -110,8 +105,8 @@ export function mapGoogleAuthError(err: unknown): string {
       return 'O navegador bloqueou a janela de login. Permita pop-ups para este site e tente novamente.';
     case 'auth/unauthorized-domain':
       return host
-        ? `O domínio "${host}" ainda não está autorizado no Firebase (projeto ${firebaseConfig.projectId}). Adicione-o em Authentication → Configurações → Domínios autorizados.`
-        : `Este domínio ainda não está autorizado no Firebase (projeto ${firebaseConfig.projectId}).`;
+        ? `O domínio "${host}" ainda não está autorizado no Firebase (projeto ${FIREBASE_PROJECT_ID}). Adicione-o em Authentication → Configurações → Domínios autorizados.`
+        : `Este domínio ainda não está autorizado no Firebase (projeto ${FIREBASE_PROJECT_ID}).`;
     case 'auth/operation-not-allowed':
       return 'O login com Google não está ativado neste projeto Firebase.';
     case 'auth/network-request-failed':

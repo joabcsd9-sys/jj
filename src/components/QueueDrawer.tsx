@@ -46,6 +46,8 @@ export function QueueDrawer({
           <div>
             <div className="text-xs font-medium text-[#A1A1AA] mb-3">Tocando agora</div>
             <CoverArt
+              coverUrl={currentTrack.coverUrl}
+              fallbackCoverUrl={foldersById.get(currentTrack.folderId)?.coverUrl}
               coverId={currentTrack.hasCover ? currentTrack.id : undefined}
               fallbackCoverId={
                 foldersById.get(currentTrack.folderId)?.hasCover
@@ -82,6 +84,8 @@ export function QueueDrawer({
                     className="relative w-10 h-10 rounded overflow-hidden shrink-0 cursor-pointer"
                   >
                     <CoverArt
+                      coverUrl={track.coverUrl}
+                      fallbackCoverUrl={foldersById.get(track.folderId)?.coverUrl}
                       coverId={track.hasCover ? track.id : undefined}
                       fallbackCoverId={
                         foldersById.get(track.folderId)?.hasCover

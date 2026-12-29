@@ -6,6 +6,8 @@ import { getCoverObjectUrl } from '../lib/localDb';
 
 interface CoverArtProps {
   coverKey?: CoverKey;
+  coverUrl?: string;
+  fallbackCoverUrl?: string;
   coverId?: string;
   fallbackCoverId?: string;
   alt: string;
@@ -13,8 +15,20 @@ interface CoverArtProps {
   imgClassName?: string;
 }
 
+function isSafeRemoteUrl(raw?: string): string | null {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(raw);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 export function CoverArt({
   coverKey,
+  coverUrl,
+  fallbackCoverUrl,
   coverId,
   fallbackCoverId,
   alt,
@@ -22,12 +36,26 @@ export function CoverArt({
   imgClassName = '',
 }: CoverArtProps) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [remoteFailed, setRemoteFailed] = useState(false);
+  const [fallbackRemoteFailed, setFallbackRemoteFailed] = useState(false);
+  const [presetFailed, setPresetFailed] = useState(false);
+
+  const primaryRemote = !remoteFailed ? isSafeRemoteUrl(coverUrl) : null;
+  const secondaryRemote = !fallbackRemoteFailed ? isSafeRemoteUrl(fallbackCoverUrl) : null;
 
   useEffect(() => {
-    let active = true;
-    setFailed(false);
+    setRemoteFailed(false);
+    setFallbackRemoteFailed(false);
+    setPresetFailed(false);
+  }, [coverUrl, fallbackCoverUrl, coverKey]);
 
+  useEffect(() => {
+    if (primaryRemote || secondaryRemote) {
+      setBlobUrl(null);
+      return;
+    }
+
+    let active = true;
     const resolve = async () => {
       if (coverId) {
         const primary = await getCoverObjectUrl(coverId);
@@ -50,9 +78,9 @@ export function CoverArt({
     return () => {
       active = false;
     };
-  }, [coverId, fallbackCoverId]);
+  }, [primaryRemote, secondaryRemote, coverId, fallbackCoverId]);
 
-  const src = blobUrl || getCoverSrc(coverKey);
+  const src = primaryRemote || secondaryRemote || blobUrl || getCoverSrc(coverKey);
   const tint = getCoverTint(coverKey);
 
   return (
@@ -60,17 +88,21 @@ export function CoverArt({
       className={`relative overflow-hidden shrink-0 select-none ${className}`}
       style={{ background: `linear-gradient(145deg, ${tint} 0%, #0D0D10 100%)` }}
     >
-      {!failed ? (
+      {!presetFailed ? (
         <img
           src={src}
           alt={alt}
           referrerPolicy="no-referrer"
           loading="lazy"
           onError={() => {
-            if (blobUrl) {
+            if (primaryRemote) {
+              setRemoteFailed(true);
+            } else if (secondaryRemote) {
+              setFallbackRemoteFailed(true);
+            } else if (blobUrl) {
               setBlobUrl(null);
             } else {
-              setFailed(true);
+              setPresetFailed(true);
             }
           }}
           className={`w-full h-full object-cover ${imgClassName}`}

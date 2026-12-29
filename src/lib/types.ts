@@ -19,9 +19,13 @@ export interface MusicFolder {
   description: string;
   coverKey: CoverKey;
   hasCover?: boolean;
+  coverUrl?: string;
+  coverPath?: string;
   coverTrackId?: string;
   trackCount: number;
   totalDuration: number;
+  visibility?: 'shared';
+  createdByUid?: string;
   createdAt: number;
   updatedAt: number;
 }
@@ -38,12 +42,19 @@ export interface MusicTrack {
   duration: number;
   trackNumber: number;
   relativePath: string;
+  audioUrl?: string;
+  audioPath?: string;
+  coverUrl?: string;
+  coverPath?: string;
   hasCover?: boolean;
+  visibility?: 'shared';
+  uploadedByUid?: string;
   createdAt: number;
 }
 
 export interface Playlist {
   id: string;
+  ownerUid?: string;
   name: string;
   description: string;
   coverKey: CoverKey;
