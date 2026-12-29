@@ -312,7 +312,7 @@ export async function scanAtualizacaoLibrary(
 }
 
 /* ------------------ In-memory Audio & Cover Art Caches ------------------- */
-const MAX_CACHED_AUDIO = 3;
+const MAX_CACHED_AUDIO = 5;
 const audioBlobCache = new Map<string, string>();
 const coverDataCache = new Map<string, string | null>();
 

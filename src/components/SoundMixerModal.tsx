@@ -100,6 +100,8 @@ interface SoundMixerModalProps {
   liked: boolean;
   volume: number;
   muted: boolean;
+  crossfadeSec: number;
+  fadeInSec: number;
   eq: EqSettings;
   analyser: AnalyserNode | null;
   onClose: () => void;
@@ -112,6 +114,8 @@ interface SoundMixerModalProps {
   onToggleLike: () => void;
   onVolumeChange: (volume: number) => void;
   onToggleMute: () => void;
+  onCrossfadeChange: (seconds: number) => void;
+  onFadeInChange: (seconds: number) => void;
   onUpdateEq: (partial: Partial<EqSettings>) => void;
   onUpdateBand: (index: number, value: number) => void;
   onApplyPreset: (presetId: string) => void;
@@ -219,6 +223,8 @@ export function SoundMixerModal({
   liked,
   volume,
   muted,
+  crossfadeSec,
+  fadeInSec,
   eq,
   analyser,
   onClose,
@@ -231,6 +237,8 @@ export function SoundMixerModal({
   onToggleLike,
   onVolumeChange,
   onToggleMute,
+  onCrossfadeChange,
+  onFadeInChange,
   onUpdateEq,
   onUpdateBand,
   onApplyPreset,
@@ -596,29 +604,87 @@ export function SoundMixerModal({
           </div>
         </div>
 
+        {/* Crossfade & Fade-in Controls */}
+        <div className="px-4 sm:px-6 pb-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#141419] border border-white/8 px-3 py-2">
+            <div className="flex items-center gap-1.5 text-xs">
+              <AudioLines className={`w-3.5 h-3.5 ${crossfadeSec > 0 ? 'text-[#E50914]' : 'text-[#71717A]'}`} />
+              <span className="font-medium text-[#D4D4D8]">Crossfade</span>
+            </div>
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0B0F] border border-white/6">
+              {([0, 2, 4, 6, 8] as const).map((sec) => {
+                const active = crossfadeSec === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => onCrossfadeChange(sec)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#E50914] text-white font-semibold'
+                        : 'text-[#A1A1AA] hover:text-white'
+                    }`}
+                  >
+                    {sec === 0 ? 'Off' : `${sec}s`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[#141419] border border-white/8 px-3 py-2">
+            <div className="flex items-center gap-1.5 text-xs">
+              <AudioLines className={`w-3.5 h-3.5 ${fadeInSec > 0 ? 'text-[#FF4D58]' : 'text-[#71717A]'}`} />
+              <span className="font-medium text-[#D4D4D8]">Fade-in</span>
+            </div>
+            <div className="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-[#0B0B0F] border border-white/6">
+              {([0, 1, 2, 4, 6] as const).map((sec) => {
+                const active = fadeInSec === sec;
+                return (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => onFadeInChange(sec)}
+                    className={`px-2 py-1 rounded-md text-[11px] font-mono tabular-nums transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#E50914] text-white font-semibold'
+                        : 'text-[#A1A1AA] hover:text-white'
+                    }`}
+                  >
+                    {sec === 0 ? 'Off' : `${sec}s`}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
         {/* Integrated Deck Transport */}
         <div className="px-4 sm:px-6 pb-5 pt-1 space-y-3 border-t border-white/8 bg-[#0B0B0F] rounded-b-none sm:rounded-b-2xl">
           <div className="flex items-center gap-3 pt-3 msc-range-group">
             <span className="font-mono text-[11px] tabular-nums text-[#A1A1AA] w-10 text-right">
               {formatDuration(currentTime)}
             </span>
-            <div className="relative flex-1 h-4 flex items-center">
+            <div className="relative flex-1 h-5 flex items-center">
               <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
                 <div
-                  className="h-full bg-[#E50914] transition-[width] duration-100"
-                  style={{ width: `${progressPct}%` }}
+                  className="h-full rounded-full transition-[width] duration-75"
+                  style={{
+                    width: `${progressPct}%`,
+                    background: 'linear-gradient(90deg, #E50914 0%, #FF4D58 100%)',
+                  }}
                 />
               </div>
               <input
                 type="range"
                 min={0}
                 max={duration || 100}
-                step={0.5}
+                step={0.25}
                 value={Math.min(currentTime, duration || 100)}
                 disabled={!currentTrack || duration <= 0}
                 aria-label="Posição da música"
                 onChange={(e) => onSeek(Number(e.target.value))}
-                className="msc-range absolute inset-0 w-full h-full m-0"
+                className="msc-range msc-range-visible absolute inset-0 w-full h-full m-0"
               />
             </div>
             <span className="font-mono text-[11px] tabular-nums text-[#A1A1AA] w-10">

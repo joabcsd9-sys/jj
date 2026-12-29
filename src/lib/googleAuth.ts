@@ -21,15 +21,70 @@ for (const scope of SCOPES) {
 }
 provider.setCustomParameters({ prompt: 'select_account' });
 
-// Keep Google Drive OAuth access token strictly in memory (never in localStorage/sessionStorage).
-let cachedAccessToken: string | null = null;
+const DRIVE_TOKEN_KEY = 'mscplay_drive_token_v1';
+const DEFAULT_TOKEN_TTL_MS = 55 * 60 * 1000; // Google OAuth access tokens typically expire in ~60 min
+
+interface StoredDriveToken {
+  token: string;
+  uid: string;
+  expiresAt: number;
+}
+
+function readStoredDriveToken(): StoredDriveToken | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(DRIVE_TOKEN_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDriveToken>;
+    if (
+      typeof parsed.token !== 'string' ||
+      !parsed.token ||
+      typeof parsed.uid !== 'string' ||
+      typeof parsed.expiresAt !== 'number'
+    ) {
+      localStorage.removeItem(DRIVE_TOKEN_KEY);
+      return null;
+    }
+    if (Date.now() >= parsed.expiresAt) {
+      localStorage.removeItem(DRIVE_TOKEN_KEY);
+      return null;
+    }
+    return { token: parsed.token, uid: parsed.uid, expiresAt: parsed.expiresAt };
+  } catch {
+    return null;
+  }
+}
+
+function persistDriveToken(token: string | null, uid?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (!token || !uid) {
+      localStorage.removeItem(DRIVE_TOKEN_KEY);
+      return;
+    }
+    const payload: StoredDriveToken = {
+      token,
+      uid,
+      expiresAt: Date.now() + DEFAULT_TOKEN_TTL_MS,
+    };
+    localStorage.setItem(DRIVE_TOKEN_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+const initialStored = readStoredDriveToken();
+let cachedAccessToken: string | null = initialStored?.token ?? null;
+let cachedTokenUid: string | null = initialStored?.uid ?? null;
 let isSigningIn = false;
 const tokenListeners = new Set<(token: string | null) => void>();
 
-function setCachedToken(token: string | null): void {
+function setCachedToken(token: string | null, uid?: string | null): void {
   cachedAccessToken = token;
+  cachedTokenUid = token ? uid ?? cachedTokenUid : null;
+  persistDriveToken(cachedAccessToken, cachedTokenUid);
   for (const listener of tokenListeners) {
-    listener(token);
+    listener(cachedAccessToken);
   }
 }
 
@@ -92,7 +147,14 @@ export function initGoogleAuth(
 ): () => void {
   return onAuthStateChanged(auth, (user) => {
     if (user) {
-      if (!isSigningIn && !cachedAccessToken) {
+      const stored = readStoredDriveToken();
+      if (stored && stored.uid === user.uid) {
+        cachedAccessToken = stored.token;
+        cachedTokenUid = stored.uid;
+        for (const listener of tokenListeners) {
+          listener(cachedAccessToken);
+        }
+      } else if (!isSigningIn && cachedTokenUid && cachedTokenUid !== user.uid) {
         setCachedToken(null);
       }
       onUserChange(toGoogleProfile(user));
@@ -110,7 +172,7 @@ export async function signInWithGoogleBrowser(): Promise<GoogleUserProfile | nul
     // triggered by signInWithRedirect in modern mobile/incognito/partitioned browsers.
     const result = await signInWithPopup(auth, provider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
-    setCachedToken(credential?.accessToken || null);
+    setCachedToken(credential?.accessToken || null, result.user.uid);
     return toGoogleProfile(result.user);
   } finally {
     isSigningIn = false;

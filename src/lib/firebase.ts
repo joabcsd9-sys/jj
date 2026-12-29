@@ -1,11 +1,14 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { browserLocalPersistence, getAuth, setPersistence } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 export const auth = getAuth(app);
+void setPersistence(auth, browserLocalPersistence).catch(() => {
+  // Fallback to default Firebase Auth persistence if localStorage is blocked
+});
 const DEFAULT_FIRESTORE_DATABASE_ID = 'ai-studio-96138312-3d16-41d6-a2bc-7689a7b22cec';
 const databaseId =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||

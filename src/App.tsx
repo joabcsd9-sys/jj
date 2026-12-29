@@ -10,6 +10,7 @@ import {
   Pencil,
   Play,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
   Shuffle,
@@ -52,6 +53,11 @@ import {
   scanAtualizacaoLibrary,
   TARGET_DRIVE_FOLDER_NAME,
 } from './lib/driveLibrary';
+import {
+  clearCachedDriveLibrary,
+  loadCachedDriveLibrary,
+  saveCachedDriveLibrary,
+} from './lib/driveCache';
 import {
   createSafeId,
   formatTotalDuration,
@@ -103,6 +109,15 @@ function MscplayApp() {
     tracks: 0,
   });
   const [scanNonce, setScanNonce] = useState(0);
+  const [cacheHydrated, setCacheHydrated] = useState(false);
+  const [hasCachedLibrary, setHasCachedLibrary] = useState(false);
+  const [lastScannedAt, setLastScannedAt] = useState<number | null>(null);
+  const driveRootRef = useRef<{ id: string; name: string }>({
+    id: '',
+    name: TARGET_DRIVE_FOLDER_NAME,
+  });
+  const cacheSaveTimerRef = useRef<number | null>(null);
+  const prefetchedNextRef = useRef<MusicTrack | null>(null);
 
   // App state (Drive library + Firestore personal playlists/likes/contact)
   const [folders, setFolders] = useState<MusicFolder[]>([]);
@@ -123,7 +138,13 @@ function MscplayApp() {
   // Navigation & UI state
   const [view, setView] = useState<NavView>({ type: 'home' });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [searchQuery, setSearchQuery] = useState(() => {
+    try {
+      return localStorage.getItem('mscplay_search_query_v1') || '';
+    } catch {
+      return '';
+    }
+  });
   const [libraryFilter, setLibraryFilter] = useState<'all' | 'folders' | 'playlists'>('all');
   const [queueOpen, setQueueOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -207,13 +228,65 @@ function MscplayApp() {
     };
   }, [authReady, activeUid]);
 
-  // Search the signed-in user's Google Drive for "atualizacao0101" and scan subfolders
+  // Persist search query across app opens
   useEffect(() => {
-    if (!authReady || !activeUid || !driveToken) {
-      setFolders([]);
-      setTracks([]);
-      setDriveStatus('idle');
+    try {
+      if (searchQuery) localStorage.setItem('mscplay_search_query_v1', searchQuery);
+      else localStorage.removeItem('mscplay_search_query_v1');
+    } catch {
+      // ignore storage errors
+    }
+  }, [searchQuery]);
+
+  // Immediately hydrate saved Google Drive folder/track index from IndexedDB
+  useEffect(() => {
+    if (!authReady || !activeUid) {
+      setCacheHydrated(false);
+      setHasCachedLibrary(false);
+      setLastScannedAt(null);
+      return;
+    }
+
+    let cancelled = false;
+    setCacheHydrated(false);
+    void loadCachedDriveLibrary(activeUid, targetFolderName).then((cached) => {
+      if (cancelled) return;
+      if (cached && (cached.folders.length > 0 || cached.tracks.length > 0)) {
+        driveRootRef.current = { id: cached.rootFolderId, name: cached.rootFolderName };
+        setFolders(cached.folders);
+        setTracks(cached.tracks);
+        setHasCachedLibrary(true);
+        setLastScannedAt(cached.scannedAt);
+        setDriveStatus('ready');
+      } else {
+        setHasCachedLibrary(false);
+      }
+      setCacheHydrated(true);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, activeUid, targetFolderName]);
+
+  // Search the signed-in user's Google Drive for the configured folder (skip if already cached unless manually refreshed)
+  useEffect(() => {
+    if (!authReady || !activeUid || !cacheHydrated) return;
+
+    if (!driveToken) {
+      if (!hasCachedLibrary) {
+        setFolders([]);
+        setTracks([]);
+        setDriveStatus('idle');
+      }
       setDriveScanError(null);
+      setLoadingLibrary(false);
+      return;
+    }
+
+    // Reuse saved IndexedDB library immediately on reopen; only re-scan when empty or user taps "Atualizar"
+    if (hasCachedLibrary && scanNonce === 0) {
+      setDriveStatus('ready');
       setLoadingLibrary(false);
       return;
     }
@@ -222,7 +295,10 @@ function MscplayApp() {
     const controller = new AbortController();
 
     const runScan = async () => {
-      setDriveStatus('checking');
+      const keepVisible = hasCachedLibrary;
+      if (!keepVisible) {
+        setDriveStatus('checking');
+      }
       setLoadingLibrary(true);
       setDriveScanError(null);
       setScanProgress({ folders: 0, tracks: 0 });
@@ -230,9 +306,13 @@ function MscplayApp() {
         const root = await findAtualizacaoFolder(driveToken, targetFolderName, controller.signal);
         if (cancelled) return;
         if (!root) {
-          setFolders([]);
-          setTracks([]);
-          setDriveStatus('missing');
+          if (!keepVisible) {
+            setFolders([]);
+            setTracks([]);
+            setDriveStatus('missing');
+          } else {
+            notify(`Pasta "${targetFolderName}" não foi encontrada no Drive agora.`);
+          }
           return;
         }
 
@@ -244,23 +324,41 @@ function MscplayApp() {
           },
         });
         if (cancelled) return;
+        driveRootRef.current = { id: snapshot.rootFolderId, name: snapshot.rootFolderName };
         setFolders(snapshot.folders);
         setTracks(snapshot.tracks);
+        setHasCachedLibrary(true);
+        setLastScannedAt(Date.now());
         setDriveStatus('ready');
+        void saveCachedDriveLibrary({
+          uid: activeUid,
+          targetFolderName,
+          rootFolderId: snapshot.rootFolderId,
+          rootFolderName: snapshot.rootFolderName,
+          folders: snapshot.folders,
+          tracks: snapshot.tracks,
+        });
+        if (keepVisible) {
+          notify(`Pastas atualizadas: ${snapshot.folders.length} pastas · ${snapshot.tracks.length} músicas.`);
+        }
       } catch (err) {
         if (cancelled || (err instanceof DOMException && err.name === 'AbortError')) return;
         if (err instanceof DriveAuthError) {
           clearInMemoryAccessToken();
           setDriveScanError('Sua conexão com o Google Drive expirou. Reconecte para continuar.');
-          setDriveStatus('idle');
+          if (!keepVisible) setDriveStatus('idle');
           return;
         }
-        setDriveScanError(
+        const msg =
           err instanceof Error
             ? err.message
-            : 'Não foi possível verificar seu Google Drive agora.'
-        );
-        setDriveStatus('missing');
+            : 'Não foi possível verificar seu Google Drive agora.';
+        setDriveScanError(msg);
+        if (!keepVisible) {
+          setDriveStatus('missing');
+        } else {
+          notify(msg);
+        }
       } finally {
         if (!cancelled) setLoadingLibrary(false);
       }
@@ -271,7 +369,26 @@ function MscplayApp() {
       cancelled = true;
       controller.abort();
     };
-  }, [authReady, activeUid, driveToken, targetFolderName, scanNonce]);
+  }, [authReady, activeUid, cacheHydrated, driveToken, targetFolderName, hasCachedLibrary, scanNonce, notify]);
+
+  // Debounced save of lazily fetched album art updates back to IndexedDB cache
+  useEffect(() => {
+    if (!activeUid || !hasCachedLibrary || !driveRootRef.current.id || folders.length === 0) return;
+    if (cacheSaveTimerRef.current) window.clearTimeout(cacheSaveTimerRef.current);
+    cacheSaveTimerRef.current = window.setTimeout(() => {
+      void saveCachedDriveLibrary({
+        uid: activeUid,
+        targetFolderName,
+        rootFolderId: driveRootRef.current.id,
+        rootFolderName: driveRootRef.current.name || targetFolderName,
+        folders,
+        tracks,
+      });
+    }, 1500);
+    return () => {
+      if (cacheSaveTimerRef.current) window.clearTimeout(cacheSaveTimerRef.current);
+    };
+  }, [activeUid, hasCachedLibrary, targetFolderName, folders, tracks]);
 
   // Refresh appSettings when retrying a missing Drive folder
   useEffect(() => {
@@ -318,6 +435,29 @@ function MscplayApp() {
     for (const t of tracks) map.set(t.id, t);
     return map;
   }, [tracks]);
+
+  // Organize folder-based playlists automatically matching Google Drive folder hierarchy
+  const folderPlaylistGroups = useMemo(() => {
+    const groups = new Map<string, MusicFolder[]>();
+    for (const folder of folders) {
+      const desc = (folder.description || '').trim();
+      let groupName = 'Playlists das pastas';
+      if (desc && desc.includes('/')) {
+        groupName = desc.split('/')[0].trim() || groupName;
+      } else if (desc && desc.toLowerCase() !== targetFolderName.toLowerCase() && desc !== folder.name) {
+        groupName = desc;
+      }
+      const list = groups.get(groupName) || [];
+      list.push(folder);
+      groups.set(groupName, list);
+    }
+    return Array.from(groups.entries())
+      .map(([name, items]) => ({
+        name,
+        folders: items.sort((a, b) => a.name.localeCompare(b.name, 'pt-BR')),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
+  }, [folders, targetFolderName]);
 
   // Group artists with their original cover art
   const artists = useMemo<ArtistSummary[]>(() => {
@@ -418,19 +558,23 @@ function MscplayApp() {
   }, []);
 
   const handleGoogleSignOut = useCallback(async () => {
+    const signingOutUid = googleUser?.uid;
     clearPlayback();
     clearDriveLibraryCache();
+    await clearCachedDriveLibrary(signingOutUid);
     await signOutGoogle();
     setGoogleUser(null);
     setFolders([]);
     setTracks([]);
+    setHasCachedLibrary(false);
+    setLastScannedAt(null);
     setDriveStatus('idle');
     pendingAdminViewRef.current = null;
     setAuthError(null);
     setAdminAuthOpen(false);
     setView((prev) => (prev.type === 'admin' ? { type: 'home' } : prev));
     notify('Você saiu da sua conta Google.');
-  }, [clearPlayback, notify]);
+  }, [googleUser?.uid, clearPlayback, notify]);
 
   const loadLocalAudioForTrack = useCallback(async (track: MusicTrack) => {
     driveAbortRef.current?.abort();
@@ -514,38 +658,55 @@ function MscplayApp() {
     [loadLocalAudioForTrack]
   );
 
-  const handleNext = useCallback(() => {
-    if (!currentTrack || queue.length === 0) return;
-    if (shuffle && queue.length > 1) {
-      const candidates = queue.filter((t) => t.id !== currentTrack.id);
-      const next = candidates[Math.floor(Math.random() * candidates.length)];
+  const pickNextTrack = useCallback(
+    (preferPrefetched = false): MusicTrack | null => {
+      if (!currentTrack || queue.length === 0) return null;
+      if (preferPrefetched && prefetchedNextRef.current) {
+        const match = queue.find((t) => t.id === prefetchedNextRef.current?.id);
+        if (match && match.id !== currentTrack.id) return match;
+      }
+      if (shuffle && queue.length > 1) {
+        const candidates = queue.filter((t) => t.id !== currentTrack.id);
+        return candidates[Math.floor(Math.random() * candidates.length)] || null;
+      }
+      const idx = queue.findIndex((t) => t.id === currentTrack.id);
+      if (idx < 0 || idx === queue.length - 1) {
+        return repeat === 'all' ? queue[0] : null;
+      }
+      return queue[idx + 1] || null;
+    },
+    [currentTrack, queue, shuffle, repeat]
+  );
+
+  const handlePrefetchNext = useCallback(() => {
+    const token = getInMemoryAccessToken();
+    const upcoming = pickNextTrack(false);
+    prefetchedNextRef.current = upcoming;
+    if (!token || !upcoming?.driveFileId) return;
+    void loadDriveAudioObjectUrl(token, upcoming.driveFileId).catch(() => {
+      // ignore prefetch errors; normal playback loader handles retry/errors
+    });
+  }, [pickNextTrack]);
+
+  const handleNext = useCallback(
+    (options?: { autoCrossfade?: boolean }) => {
+      if (!currentTrack || queue.length === 0) return;
+      const next = pickNextTrack(Boolean(options?.autoCrossfade));
+      prefetchedNextRef.current = null;
+      if (!next) {
+        setIsPlaying(false);
+        return;
+      }
       setCurrentTrack(next);
       setIsPlaying(true);
       void loadLocalAudioForTrack(next);
-      return;
-    }
-
-    const idx = queue.findIndex((t) => t.id === currentTrack.id);
-    if (idx < 0 || idx === queue.length - 1) {
-      if (repeat === 'all') {
-        const next = queue[0];
-        setCurrentTrack(next);
-        setIsPlaying(true);
-        void loadLocalAudioForTrack(next);
-      } else {
-        setIsPlaying(false);
-      }
-      return;
-    }
-
-    const next = queue[idx + 1];
-    setCurrentTrack(next);
-    setIsPlaying(true);
-    void loadLocalAudioForTrack(next);
-  }, [currentTrack, queue, shuffle, repeat, loadLocalAudioForTrack]);
+    },
+    [currentTrack, queue.length, pickNextTrack, loadLocalAudioForTrack]
+  );
 
   const handlePrev = useCallback(() => {
     if (!currentTrack || queue.length === 0) return;
+    prefetchedNextRef.current = null;
     const idx = queue.findIndex((t) => t.id === currentTrack.id);
     const prevIdx = idx <= 0 ? queue.length - 1 : idx - 1;
     const prev = queue[prevIdx];
@@ -774,8 +935,18 @@ function MscplayApp() {
     );
   }
 
-  // Signed in, but Google Drive in-memory token was cleared on page refresh
-  if (!driveToken && view.type !== 'admin') {
+  if (!cacheHydrated) {
+    return (
+      <div className="h-screen w-full bg-[#0A0A0C] flex items-center justify-center">
+        <span className="font-[family-name:var(--font-display)] text-2xl font-bold tracking-tight text-white">
+          Msc<span className="text-[#E50914]">play</span>
+        </span>
+      </div>
+    );
+  }
+
+  // Signed in with no saved library yet and Google Drive token expired/absent
+  if (!driveToken && !hasCachedLibrary && view.type !== 'admin') {
     return (
       <div className="min-h-screen w-full bg-[#0A0A0C] flex items-center justify-center p-6 relative overflow-hidden">
         <div
@@ -994,82 +1165,117 @@ function MscplayApp() {
         </div>
       )}
 
-      {/* Scrollable folders & playlists */}
-      <div className="flex-1 overflow-y-auto px-3 mt-5 pt-4 border-t border-white/8">
-        <div className="px-3 pb-2 flex items-center justify-between">
-          <span className="text-xs text-[#71717A]">Pastas e playlists</span>
+      {/* Scrollable folders & playlists organized by Drive folder structure */}
+      <div className="flex-1 overflow-y-auto px-3 mt-5 pt-4 border-t border-white/8 space-y-4 pb-4">
+        <div className="px-3 flex items-center justify-between">
+          <span className="text-xs font-medium text-[#71717A]">Playlists das pastas</span>
           <button
             type="button"
-            onClick={() => setCreatePlaylistOpen(true)}
-            aria-label="Criar playlist"
-            className="p-1 rounded text-[#A1A1AA] hover:text-white hover:bg-white/8 cursor-pointer"
+            disabled={loadingLibrary}
+            onClick={() => {
+              if (!driveToken) {
+                void handleGoogleSignIn();
+                return;
+              }
+              setScanNonce((n) => n + 1);
+            }}
+            aria-label="Atualizar pastas do Google Drive"
+            title={driveToken ? 'Atualizar pastas do Google Drive' : 'Reconectar Drive'}
+            className="p-1 rounded text-[#A1A1AA] hover:text-white hover:bg-white/8 cursor-pointer disabled:opacity-40"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingLibrary ? 'animate-spin text-[#E50914]' : ''}`} />
           </button>
         </div>
 
-        <div className="space-y-0.5 pb-4">
-          {folders.map((folder) => {
-            const active = view.type === 'folder' && view.folderId === folder.id;
-            return (
-              <button
-                key={folder.id}
-                type="button"
-                onClick={() => navigate({ type: 'folder', folderId: folder.id })}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
-                  active ? 'bg-white/10 text-white' : 'text-[#D4D4D8] hover:bg-white/[0.05]'
-                }`}
-              >
-                <CoverArt
-                  coverUrl={folder.coverDataUrl || folder.coverUrl}
-                  coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
-                  fallbackCoverId={folder.coverTrackId}
-                  coverKey={folder.coverKey}
-                  alt={folder.name}
-                  className="w-9 h-9 rounded"
-                />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium truncate">{folder.name}</div>
-                  <div className="text-xs text-[#71717A] truncate">
-                    Pasta · {folder.trackCount}
-                  </div>
+        <div className="space-y-3">
+          {folderPlaylistGroups.map((group) => (
+            <div key={group.name} className="space-y-0.5">
+              {folderPlaylistGroups.length > 1 && (
+                <div className="px-3 pt-1 pb-0.5 text-[11px] font-medium text-[#71717A] truncate">
+                  {group.name}
                 </div>
-              </button>
-            );
-          })}
+              )}
+              {group.folders.map((folder) => {
+                const active = view.type === 'folder' && view.folderId === folder.id;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() => navigate({ type: 'folder', folderId: folder.id })}
+                    className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                      active ? 'bg-white/10 text-white' : 'text-[#D4D4D8] hover:bg-white/[0.05]'
+                    }`}
+                  >
+                    <CoverArt
+                      coverUrl={folder.coverDataUrl || folder.coverUrl}
+                      coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
+                      fallbackCoverId={folder.coverTrackId}
+                      coverKey={folder.coverKey}
+                      alt={folder.name}
+                      className="w-9 h-9 rounded"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-sm font-medium truncate">{folder.name}</div>
+                      <div className="text-xs text-[#71717A] truncate">
+                        {folder.trackCount} música{folder.trackCount === 1 ? '' : 's'}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          ))}
 
-          {playlists.map((pl) => {
-            const active = view.type === 'playlist' && view.playlistId === pl.id;
-            const firstTrack = pl.trackIds.map((id) => tracksById.get(id)).find((t) => t?.hasCover);
-            return (
-              <button
-                key={pl.id}
-                type="button"
-                onClick={() => navigate({ type: 'playlist', playlistId: pl.id })}
-                className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
-                  active ? 'bg-white/10 text-white' : 'text-[#D4D4D8] hover:bg-white/[0.05]'
-                }`}
-              >
-                <CoverArt
-                  coverUrl={firstTrack?.coverDataUrl || firstTrack?.coverUrl}
-                  coverId={firstTrack?.id}
-                  coverKey={pl.coverKey}
-                  alt={pl.name}
-                  className="w-9 h-9 rounded"
-                />
-                <div className="min-w-0">
-                  <div className="text-sm font-medium truncate">{pl.name}</div>
-                  <div className="text-xs text-[#71717A] truncate">
-                    Playlist · {pl.trackIds.length}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-
-          {folders.length === 0 && playlists.length === 0 && (
-            <p className="px-3 py-2 text-xs text-[#52525B]">Nenhuma pasta ainda.</p>
+          {folders.length === 0 && (
+            <p className="px-3 py-1 text-xs text-[#52525B]">Nenhuma pasta ainda.</p>
           )}
+        </div>
+
+        <div className="pt-3 border-t border-white/[0.06]">
+          <div className="px-3 pb-2 flex items-center justify-between">
+            <span className="text-xs font-medium text-[#71717A]">Minhas playlists</span>
+            <button
+              type="button"
+              onClick={() => setCreatePlaylistOpen(true)}
+              aria-label="Criar playlist"
+              className="p-1 rounded text-[#A1A1AA] hover:text-white hover:bg-white/8 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          <div className="space-y-0.5">
+            {playlists.map((pl) => {
+              const active = view.type === 'playlist' && view.playlistId === pl.id;
+              const firstTrack = pl.trackIds.map((id) => tracksById.get(id)).find((t) => t?.hasCover);
+              return (
+                <button
+                  key={pl.id}
+                  type="button"
+                  onClick={() => navigate({ type: 'playlist', playlistId: pl.id })}
+                  className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-md text-left transition-colors cursor-pointer ${
+                    active ? 'bg-white/10 text-white' : 'text-[#D4D4D8] hover:bg-white/[0.05]'
+                  }`}
+                >
+                  <CoverArt
+                    coverUrl={firstTrack?.coverDataUrl || firstTrack?.coverUrl}
+                    coverId={firstTrack?.id}
+                    coverKey={pl.coverKey}
+                    alt={pl.name}
+                    className="w-9 h-9 rounded"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-sm font-medium truncate">{pl.name}</div>
+                    <div className="text-xs text-[#71717A] truncate">
+                      Playlist · {pl.trackIds.length}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+            {playlists.length === 0 && (
+              <p className="px-3 py-1 text-xs text-[#52525B]">Nenhuma playlist criada.</p>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1166,7 +1372,18 @@ function MscplayApp() {
               </span>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              {!driveToken && hasCachedLibrary && (
+                <button
+                  type="button"
+                  onClick={() => void handleGoogleSignIn()}
+                  disabled={authLoading}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${authLoading ? 'animate-spin' : ''}`} />
+                  <span>Reconectar Drive</span>
+                </button>
+              )}
               {isAdmin && view.type !== 'admin' ? (
                 <button
                   type="button"
@@ -1507,23 +1724,47 @@ function MscplayApp() {
             {view.type === 'library' && (
               <div className="max-w-6xl mx-auto px-4 sm:px-8 py-6 sm:py-8 space-y-6">
                 <div className="flex flex-wrap items-end justify-between gap-4">
-                  <h1 className="text-3xl font-bold tracking-tight text-white">Sua biblioteca</h1>
-                  <button
-                    type="button"
-                    onClick={() => setCreatePlaylistOpen(true)}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/8 hover:bg-white/14 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    Nova playlist
-                  </button>
+                  <div>
+                    <h1 className="text-3xl font-bold tracking-tight text-white">Sua biblioteca</h1>
+                    {lastScannedAt && (
+                      <p className="mt-1 text-xs text-[#71717A]">
+                        Pastas salvas neste aparelho para abrir mais rápido.
+                      </p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={loadingLibrary}
+                      onClick={() => {
+                        if (!driveToken) {
+                          void handleGoogleSignIn();
+                          return;
+                        }
+                        setScanNonce((n) => n + 1);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-white/12 hover:bg-white/8 text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingLibrary ? 'animate-spin' : ''}`} />
+                      Atualizar pastas
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreatePlaylistOpen(true)}
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-full bg-white/8 hover:bg-white/14 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Nova playlist
+                    </button>
+                  </div>
                 </div>
 
                 <div className="inline-flex items-center gap-1 p-1 bg-[#131317] border border-white/8 rounded-lg">
                   {(
                     [
                       ['all', 'Todas'],
-                      ['folders', 'Pastas'],
-                      ['playlists', 'Playlists'],
+                      ['folders', 'Das pastas'],
+                      ['playlists', 'Minhas playlists'],
                     ] as const
                   ).map(([val, label]) => (
                     <button
@@ -1541,57 +1782,88 @@ function MscplayApp() {
                   ))}
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
-                  {(libraryFilter === 'all' || libraryFilter === 'folders') &&
-                    folders.map((folder) => (
-                      <div
-                        key={folder.id}
-                        onClick={() => navigate({ type: 'folder', folderId: folder.id })}
-                        className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
-                      >
-                        <CoverArt
-                          coverUrl={folder.coverDataUrl || folder.coverUrl}
-                          coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
-                          fallbackCoverId={folder.coverTrackId}
-                          coverKey={folder.coverKey}
-                          alt={folder.name}
-                          className="w-full aspect-square rounded-md mb-3"
-                        />
-                        <div className="text-sm font-semibold text-white truncate">
-                          {folder.name}
-                        </div>
-                        <div className="text-xs text-[#A1A1AA]">
-                          Pasta · {folder.trackCount}
-                        </div>
+                {(libraryFilter === 'all' || libraryFilter === 'folders') &&
+                  folderPlaylistGroups.map((group) => (
+                    <section key={group.name} className="space-y-3">
+                      <h2 className="text-lg font-semibold text-white">{group.name}</h2>
+                      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+                        {group.folders.map((folder) => {
+                          const fTracks = tracks.filter((t) => t.folderId === folder.id);
+                          return (
+                            <div
+                              key={folder.id}
+                              onClick={() => navigate({ type: 'folder', folderId: folder.id })}
+                              className="group p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
+                            >
+                              <div className="relative mb-3">
+                                <CoverArt
+                                  coverUrl={folder.coverDataUrl || folder.coverUrl}
+                                  coverId={folder.hasCover ? `folder:${folder.id}` : folder.coverTrackId}
+                                  fallbackCoverId={folder.coverTrackId}
+                                  coverKey={folder.coverKey}
+                                  alt={folder.name}
+                                  className="w-full aspect-square rounded-md"
+                                />
+                                {fTracks.length > 0 && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Tocar playlist ${folder.name}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handlePlayTrack(fTracks[0], fTracks);
+                                    }}
+                                    className="absolute right-2 bottom-2 w-10 h-10 rounded-full bg-[#E50914] hover:bg-[#F4212C] text-white flex items-center justify-center shadow-xl opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all cursor-pointer"
+                                  >
+                                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                                  </button>
+                                )}
+                              </div>
+                              <div className="text-sm font-semibold text-white truncate">
+                                {folder.name}
+                              </div>
+                              <div className="text-xs text-[#A1A1AA]">
+                                {folder.trackCount} música{folder.trackCount === 1 ? '' : 's'}
+                              </div>
+                            </div>
+                          );
+                        })}
                       </div>
-                    ))}
+                    </section>
+                  ))}
 
-                  {(libraryFilter === 'all' || libraryFilter === 'playlists') &&
-                    playlists.map((pl) => {
-                      const firstCover = pl.trackIds
-                        .map((id) => tracksById.get(id))
-                        .find((t) => t?.hasCover);
-                      return (
-                        <div
-                          key={pl.id}
-                          onClick={() => navigate({ type: 'playlist', playlistId: pl.id })}
-                          className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
-                        >
-                          <CoverArt
-                            coverUrl={firstCover?.coverDataUrl || firstCover?.coverUrl}
-                            coverId={firstCover?.id}
-                            coverKey={pl.coverKey}
-                            alt={pl.name}
-                            className="w-full aspect-square rounded-md mb-3"
-                          />
-                          <div className="text-sm font-semibold text-white truncate">{pl.name}</div>
-                          <div className="text-xs text-[#A1A1AA]">
-                            Playlist · {pl.trackIds.length}
+                {(libraryFilter === 'all' || libraryFilter === 'playlists') && (
+                  <section className="space-y-3">
+                    {libraryFilter === 'all' && playlists.length > 0 && (
+                      <h2 className="text-lg font-semibold text-white">Minhas playlists</h2>
+                    )}
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4">
+                      {playlists.map((pl) => {
+                        const firstCover = pl.trackIds
+                          .map((id) => tracksById.get(id))
+                          .find((t) => t?.hasCover);
+                        return (
+                          <div
+                            key={pl.id}
+                            onClick={() => navigate({ type: 'playlist', playlistId: pl.id })}
+                            className="p-3.5 rounded-lg bg-[#131317] hover:bg-[#1C1C22] transition-colors cursor-pointer"
+                          >
+                            <CoverArt
+                              coverUrl={firstCover?.coverDataUrl || firstCover?.coverUrl}
+                              coverId={firstCover?.id}
+                              coverKey={pl.coverKey}
+                              alt={pl.name}
+                              className="w-full aspect-square rounded-md mb-3"
+                            />
+                            <div className="text-sm font-semibold text-white truncate">{pl.name}</div>
+                            <div className="text-xs text-[#A1A1AA]">
+                              Playlist · {pl.trackIds.length}
+                            </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
 
                 {playlistsHasMore && libraryFilter !== 'folders' && (
                   <div className="flex justify-center pt-2">
@@ -1972,6 +2244,7 @@ function MscplayApp() {
         onSetPlaying={setIsPlaying}
         onNext={handleNext}
         onPrev={handlePrev}
+        onPrefetchNext={handlePrefetchNext}
         onToggleShuffle={() => setShuffle((s) => !s)}
         onCycleRepeat={() =>
           setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off'))

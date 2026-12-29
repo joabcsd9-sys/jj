@@ -18,6 +18,42 @@ type SearchFilter = 'all' | 'tracks' | 'artists' | 'folders';
 type SearchSort = 'relevance' | 'title' | 'artist' | 'recent';
 
 const HISTORY_KEY = 'mscplay_search_history_v1';
+const SEARCH_STATE_KEY = 'mscplay_search_state_v1';
+
+interface SavedSearchState {
+  filter: SearchFilter;
+  folderScope: string;
+  sortBy: SearchSort;
+}
+
+function readSearchState(): SavedSearchState {
+  try {
+    const raw = localStorage.getItem(SEARCH_STATE_KEY);
+    if (!raw) return { filter: 'all', folderScope: 'all', sortBy: 'relevance' };
+    const parsed = JSON.parse(raw) as Partial<SavedSearchState>;
+    const filter: SearchFilter =
+      parsed.filter === 'tracks' || parsed.filter === 'artists' || parsed.filter === 'folders'
+        ? parsed.filter
+        : 'all';
+    const sortBy: SearchSort =
+      parsed.sortBy === 'title' || parsed.sortBy === 'artist' || parsed.sortBy === 'recent'
+        ? parsed.sortBy
+        : 'relevance';
+    const folderScope =
+      typeof parsed.folderScope === 'string' && parsed.folderScope ? parsed.folderScope : 'all';
+    return { filter, folderScope, sortBy };
+  } catch {
+    return { filter: 'all', folderScope: 'all', sortBy: 'relevance' };
+  }
+}
+
+function writeSearchState(state: SavedSearchState): void {
+  try {
+    localStorage.setItem(SEARCH_STATE_KEY, JSON.stringify(state));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readHistory(): string[] {
   try {
@@ -75,10 +111,26 @@ export function SearchView({
   onAddToPlaylist,
   onDeleteTrack,
 }: SearchViewProps) {
-  const [filter, setFilter] = useState<SearchFilter>('all');
-  const [folderScope, setFolderScope] = useState<string>('all');
-  const [sortBy, setSortBy] = useState<SearchSort>('relevance');
+  const [filter, setFilter] = useState<SearchFilter>(() => readSearchState().filter);
+  const [folderScope, setFolderScope] = useState<string>(() => {
+    const saved = readSearchState().folderScope;
+    return saved === 'all' || folders.some((f) => f.id === saved) ? saved : 'all';
+  });
+  const [sortBy, setSortBy] = useState<SearchSort>(() => readSearchState().sortBy);
   const [history, setHistory] = useState<string[]>(readHistory);
+
+  const updateFilter = (next: SearchFilter) => {
+    setFilter(next);
+    writeSearchState({ filter: next, folderScope, sortBy });
+  };
+  const updateFolderScope = (next: string) => {
+    setFolderScope(next);
+    writeSearchState({ filter, folderScope: next, sortBy });
+  };
+  const updateSortBy = (next: SearchSort) => {
+    setSortBy(next);
+    writeSearchState({ filter, folderScope, sortBy: next });
+  };
 
   const commitHistory = (term: string) => {
     const clean = term.trim();
@@ -211,7 +263,7 @@ export function SearchView({
           <div className="flex items-center gap-2 shrink-0">
             <select
               value={folderScope}
-              onChange={(e) => setFolderScope(e.target.value)}
+              onChange={(e) => updateFolderScope(e.target.value)}
               aria-label="Filtrar por pasta"
               className="px-3.5 py-2.5 rounded-full bg-[#16161B] border border-white/10 text-xs text-[#E4E4E7] focus:outline-none focus:border-[#E50914] cursor-pointer"
             >
@@ -225,7 +277,7 @@ export function SearchView({
 
             <select
               value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SearchSort)}
+              onChange={(e) => updateSortBy(e.target.value as SearchSort)}
               aria-label="Ordenar resultados"
               className="px-3.5 py-2.5 rounded-full bg-[#16161B] border border-white/10 text-xs text-[#E4E4E7] focus:outline-none focus:border-[#E50914] cursor-pointer"
             >
@@ -251,7 +303,7 @@ export function SearchView({
               <button
                 key={val}
                 type="button"
-                onClick={() => setFilter(val)}
+                onClick={() => updateFilter(val)}
                 className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   filter === val
                     ? 'bg-[#E50914] text-white'
